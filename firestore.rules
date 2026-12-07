@@ -1,0 +1,291 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isFamilyOwner(familyId) {
+      return isVerifiedUser() && request.auth.uid == familyId;
+    }
+
+    // Validation Blueprints
+    function isValidFamily(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'email',
+          'curriculumLabelMode',
+          'seededStarterProfiles',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'email',
+          'curriculumLabelMode',
+          'seededStarterProfiles',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.curriculumLabelMode in ['dual', 'primary', 'grade']
+        && data.seededStarterProfiles is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChildProfile(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'age',
+          'primaryLevel',
+          'gradeLevel',
+          'learningTrack',
+          'speechMode',
+          'pauseToleranceMs',
+          'readingSpeed',
+          'visualSupportLevel',
+          'avatarKey',
+          'favoriteSubjects',
+          'parentGuidanceNote',
+          'lastTopicSummary',
+          'starsEarned',
+          'sessionsCompleted',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'age',
+          'primaryLevel',
+          'gradeLevel',
+          'learningTrack',
+          'speechMode',
+          'pauseToleranceMs',
+          'readingSpeed',
+          'visualSupportLevel',
+          'avatarKey',
+          'favoriteSubjects',
+          'parentGuidanceNote',
+          'lastTopicSummary',
+          'starsEarned',
+          'sessionsCompleted',
+          'earnedBadges',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 50
+        && data.age is int && data.age >= 2 && data.age <= 18
+        && data.primaryLevel is string && data.primaryLevel.size() >= 1 && data.primaryLevel.size() <= 40
+        && data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 40
+        && data.learningTrack is string && data.learningTrack.size() >= 1 && data.learningTrack.size() <= 80
+        && data.speechMode in ['patient_turn', 'live_conversation']
+        && data.pauseToleranceMs is int && data.pauseToleranceMs >= 1000 && data.pauseToleranceMs <= 10000
+        && data.readingSpeed in ['gentle', 'steady', 'brisk']
+        && data.visualSupportLevel in ['high_visual', 'balanced', 'study_desk']
+        && data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 40
+        && data.favoriteSubjects is list
+        && data.favoriteSubjects.size() >= 1
+        && data.favoriteSubjects.size() <= 8
+        && data.favoriteSubjects[0] is string
+        && data.favoriteSubjects[0].size() <= 60
+        && (!('earnedBadges' in data) || (
+          data.earnedBadges is list
+          && data.earnedBadges.size() <= 20
+          && (data.earnedBadges.size() == 0 || (data.earnedBadges[0] is string && data.earnedBadges[0].size() >= 1 && data.earnedBadges[0].size() <= 40))
+        ))
+        && data.parentGuidanceNote is string && data.parentGuidanceNote.size() <= 500
+        && data.lastTopicSummary is string && data.lastTopicSummary.size() <= 400
+        && data.starsEarned is int && data.starsEarned >= 0 && data.starsEarned <= 100000
+        && data.sessionsCompleted is int && data.sessionsCompleted >= 0 && data.sessionsCompleted <= 100000
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 50
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoachingSession(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'childId',
+          'childName',
+          'subject',
+          'topic',
+          'mode',
+          'turnsCount',
+          'starsAwarded',
+          'highlightSummary',
+          'nextStepTip',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'childId',
+          'childName',
+          'subject',
+          'topic',
+          'coachingLanguage',
+          'mode',
+          'turnsCount',
+          'starsAwarded',
+          'highlightSummary',
+          'nextStepTip',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.childId)
+        && data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 50
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120
+        && (!('coachingLanguage' in data) || data.coachingLanguage in ['english', 'french', 'spanish'])
+        && data.mode in ['patient_turn', 'live_conversation']
+        && data.turnsCount is int && data.turnsCount >= 0 && data.turnsCount <= 500
+        && data.starsAwarded is int && data.starsAwarded >= 0 && data.starsAwarded <= 50
+        && data.highlightSummary is string && data.highlightSummary.size() >= 1 && data.highlightSummary.size() <= 600
+        && data.nextStepTip is string && data.nextStepTip.size() >= 1 && data.nextStepTip.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // Families Collection (PII strictly isolated to owner)
+    match /families/{familyId} {
+      allow get: if isFamilyOwner(familyId) && isValidId(familyId);
+      allow list: if false;
+      allow create: if isFamilyOwner(familyId)
+        && isValidId(familyId)
+        && isValidFamily(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isFamilyOwner(familyId)
+        && isValidId(familyId)
+        && isValidFamily(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['seededStarterProfiles', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Children Subcollection
+      match /children/{childId} {
+        allow get: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(childId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isFamilyOwner(familyId)
+          && existing().ownerId == request.auth.uid;
+        allow create: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(childId)
+          && isValidChildProfile(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId));
+        allow update: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(childId)
+          && isValidChildProfile(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'age',
+              'primaryLevel',
+              'gradeLevel',
+              'learningTrack',
+              'speechMode',
+              'pauseToleranceMs',
+              'readingSpeed',
+              'visualSupportLevel',
+              'favoriteSubjects',
+              'parentGuidanceNote',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastTopicSummary',
+              'starsEarned',
+              'sessionsCompleted',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastTopicSummary',
+              'starsEarned',
+              'sessionsCompleted',
+              'earnedBadges',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'earnedBadges',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(childId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // Coaching Sessions Subcollection
+      match /sessions/{sessionId} {
+        allow get: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(sessionId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isFamilyOwner(familyId)
+          && existing().ownerId == request.auth.uid;
+        allow create: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(sessionId)
+          && isValidCoachingSession(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && exists(/databases/$(database)/documents/families/$(familyId)/children/$(incoming().childId));
+        allow update: if false;
+        allow delete: if isFamilyOwner(familyId)
+          && isValidId(familyId)
+          && isValidId(sessionId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

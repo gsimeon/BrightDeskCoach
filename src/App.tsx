@@ -1,0 +1,246 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
+import { CoachingStudio } from './components/CoachingStudio';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FamilyLauncher } from './components/FamilyLauncher';
+import { ParentCorner } from './components/ParentCorner';
+import { SignInLanding } from './components/SignInLanding';
+import { AppView, StudioTopBar } from './components/StudioTopBar';
+import {
+  auth,
+  awardChildBadges,
+  ensureFamilyAndStarterChildren,
+  loadFamilySessions,
+  saveCompletedCoachingSession,
+  signInParentWithGoogle,
+  signOutParent,
+  testFirestoreConnection,
+  updateChildTuning,
+  updateFamilyCurriculumMode,
+} from './lib/firebase';
+import {
+  ChildProfile,
+  CoachingLanguage,
+  CoachingSession,
+  CurriculumLabelMode,
+  FamilyProfile,
+  SpeechMode,
+} from './types';
+
+function StudioApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [family, setFamily] = useState<FamilyProfile | null>(null);
+  const [childrenList, setChildrenList] = useState<ChildProfile[]>([]);
+  const [sessions, setSessions] = useState<CoachingSession[]>([]);
+  const [activeChildId, setActiveChildId] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<AppView>('launcher');
+
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+
+      if (!currentUser) {
+        setFamily(null);
+        setChildrenList([]);
+        setSessions([]);
+        setActiveChildId(null);
+        setActiveView('launcher');
+        return;
+      }
+
+      setLoadingWorkspace(true);
+      setAuthError(null);
+      try {
+        const [{ family: loadedFamily, children: loadedChildren }, loadedSessions] =
+          await Promise.all([
+            ensureFamilyAndStarterChildren(currentUser),
+            loadFamilySessions(currentUser.uid),
+          ]);
+        setFamily(loadedFamily);
+        setChildrenList(loadedChildren);
+        setSessions(loadedSessions);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Unable to sync family studio from cloud.'
+        );
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  async function handleSignIn() {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInParentWithGoogle();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in was cancelled.');
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function handleSignOut() {
+    await signOutParent();
+  }
+
+  async function handleChangeLabelMode(mode: CurriculumLabelMode) {
+    if (!user || !family) return;
+    setFamily({ ...family, curriculumLabelMode: mode });
+    await updateFamilyCurriculumMode(user.uid, family.displayName, mode);
+  }
+
+  async function handleSaveFamilyPrefs(displayName: string, mode: CurriculumLabelMode) {
+    if (!user || !family) return;
+    const cleanName = displayName.trim() || family.displayName;
+    setFamily({ ...family, displayName: cleanName, curriculumLabelMode: mode });
+    await updateFamilyCurriculumMode(user.uid, cleanName, mode);
+  }
+
+  async function handleSaveChildTuning(updatedChild: ChildProfile) {
+    if (!user) return;
+    await updateChildTuning(user.uid, updatedChild);
+    setChildrenList((prev) =>
+      prev.map((c) => (c.id === updatedChild.id ? updatedChild : c))
+    );
+  }
+
+  async function handleAwardBadges(childId: string, allBadgeIds: string[]) {
+    if (!user) return;
+    const deduped = Array.from(new Set(allBadgeIds));
+    setChildrenList((prev) =>
+      prev.map((c) => (c.id === childId ? { ...c, earnedBadges: deduped } : c))
+    );
+    await awardChildBadges(user.uid, childId, deduped);
+  }
+
+  async function handleSaveCompletedSession(params: {
+    child: ChildProfile;
+    subject: string;
+    topic: string;
+    coachingLanguage?: CoachingLanguage;
+    mode: SpeechMode;
+    turnsCount: number;
+    starsAwarded: number;
+    highlightSummary: string;
+    nextStepTip: string;
+    earnedBadges?: string[];
+  }): Promise<CoachingSession> {
+    if (!user) {
+      throw new Error('Parent account must be signed in to save progress.');
+    }
+
+    const saved = await saveCompletedCoachingSession({
+      uid: user.uid,
+      ...params,
+    });
+
+    setSessions((prev) => [saved, ...prev]);
+    setChildrenList((prev) =>
+      prev.map((c) =>
+        c.id === params.child.id
+          ? {
+              ...c,
+              starsEarned: c.starsEarned + saved.starsAwarded,
+              sessionsCompleted: c.sessionsCompleted + 1,
+              lastTopicSummary: `${params.topic}: ${saved.highlightSummary}`,
+              earnedBadges: params.earnedBadges ?? c.earnedBadges ?? [],
+            }
+          : c
+      )
+    );
+
+    return saved;
+  }
+
+  const activeChild = childrenList.find((c) => c.id === activeChildId) ?? null;
+
+  return (
+    <div className="min-h-screen bg-[#FAFBFD] text-slate-900">
+      <StudioTopBar
+        activeView={activeView}
+        canOpenStudio={Boolean(activeChild)}
+        isSignedIn={Boolean(user)}
+        onNavigate={(view) => {
+          if (view === 'studio' && !activeChild) return;
+          setActiveView(view);
+        }}
+        onAuthAction={() => {
+          if (user) {
+            void handleSignOut();
+          } else {
+            void handleSignIn();
+          }
+        }}
+      />
+
+      {!authReady || loadingWorkspace ? (
+        <main className="max-w-3xl mx-auto px-6 py-24 flex flex-col items-center justify-center text-center gap-4">
+          <Loader2 className="w-8 h-8 text-sky-600 animate-spin" aria-hidden="true" />
+          <p className="text-sm font-medium text-slate-600">
+            Preparing your family&apos;s BrightDesk Studio...
+          </p>
+        </main>
+      ) : !user || !family ? (
+        <SignInLanding
+          signingIn={signingIn}
+          errorMsg={authError}
+          onSignIn={() => void handleSignIn()}
+        />
+      ) : activeView === 'studio' && activeChild ? (
+        <CoachingStudio
+          child={activeChild}
+          labelMode={family.curriculumLabelMode}
+          childSessions={sessions.filter((s) => s.childId === activeChild.id)}
+          onAwardBadges={handleAwardBadges}
+          onBackToLauncher={() => setActiveView('launcher')}
+          onSaveSession={handleSaveCompletedSession}
+        />
+      ) : activeView === 'parent' ? (
+        <ParentCorner
+          family={family}
+          childrenList={childrenList}
+          sessions={sessions}
+          onSaveFamilyPrefs={handleSaveFamilyPrefs}
+          onSaveChildTuning={handleSaveChildTuning}
+        />
+      ) : (
+        <FamilyLauncher
+          familyName={family.displayName}
+          childrenList={childrenList}
+          labelMode={family.curriculumLabelMode}
+          onChangeLabelMode={(mode) => void handleChangeLabelMode(mode)}
+          onSelectChild={(child) => {
+            setActiveChildId(child.id);
+            setActiveView('studio');
+          }}
+          onOpenParentCorner={() => setActiveView('parent')}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <StudioApp />
+    </ErrorBoundary>
+  );
+}

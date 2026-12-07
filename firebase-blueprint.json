@@ -1,0 +1,247 @@
+{
+  "entities": {
+    "Family": {
+      "title": "Family",
+      "description": "Parent-owned family studio root storing account metadata and curriculum display preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the parent account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Parent or family studio display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified parent email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "curriculumLabelMode": {
+          "type": "string",
+          "enum": ["dual", "primary", "grade"],
+          "description": "Controls whether Primary, Grade, or both labels appear together."
+        },
+        "seededStarterProfiles": {
+          "type": "boolean",
+          "description": "Indicates starter sibling profiles have been initialized."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "curriculumLabelMode", "seededStarterProfiles", "createdAt", "updatedAt"]
+    },
+    "ChildProfile": {
+      "title": "ChildProfile",
+      "description": "Personalized learning profile and Coach Sunny tuning parameters for a child.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "age": {
+          "type": "integer"
+        },
+        "primaryLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "learningTrack": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "speechMode": {
+          "type": "string",
+          "enum": ["patient_turn", "live_conversation"]
+        },
+        "pauseToleranceMs": {
+          "type": "integer"
+        },
+        "readingSpeed": {
+          "type": "string",
+          "enum": ["gentle", "steady", "brisk"]
+        },
+        "visualSupportLevel": {
+          "type": "string",
+          "enum": ["high_visual", "balanced", "study_desk"]
+        },
+        "avatarKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "favoriteSubjects": {
+          "type": "array"
+        },
+        "parentGuidanceNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastTopicSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "starsEarned": {
+          "type": "integer"
+        },
+        "sessionsCompleted": {
+          "type": "integer"
+        },
+        "earnedBadges": {
+          "type": "array",
+          "description": "Milestone badge IDs earned by the child."
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "age",
+        "primaryLevel",
+        "gradeLevel",
+        "learningTrack",
+        "speechMode",
+        "pauseToleranceMs",
+        "readingSpeed",
+        "visualSupportLevel",
+        "avatarKey",
+        "favoriteSubjects",
+        "parentGuidanceNote",
+        "lastTopicSummary",
+        "starsEarned",
+        "sessionsCompleted",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoachingSession": {
+      "title": "CoachingSession",
+      "description": "Completed or saved coaching session summary and coach next-step recommendation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "childId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "childName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "coachingLanguage": {
+          "type": "string",
+          "enum": ["english", "french", "spanish"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["patient_turn", "live_conversation"]
+        },
+        "turnsCount": {
+          "type": "integer"
+        },
+        "starsAwarded": {
+          "type": "integer"
+        },
+        "highlightSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "nextStepTip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "childId",
+        "childName",
+        "subject",
+        "topic",
+        "mode",
+        "turnsCount",
+        "starsAwarded",
+        "highlightSummary",
+        "nextStepTip",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Parent-owned family root profile and preferences."
+    },
+    "/families/{familyId}/children/{childId}": {
+      "schema": { "$ref": "#/entities/ChildProfile" },
+      "description": "Child learning profiles and adaptive Coach Sunny settings."
+    },
+    "/families/{familyId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CoachingSession" },
+      "description": "Saved coaching session summaries and mastery progress."
+    }
+  }
+}

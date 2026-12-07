@@ -1,0 +1,6 @@
+{
+  "name": "BrightDesk Coach",
+  "description": "Voice-first adaptive AI personal tutor for five siblings with Primary and Grade level tracking, patient speech pacing, and cloud family sync.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
