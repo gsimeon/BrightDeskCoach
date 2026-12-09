@@ -20,6 +20,7 @@ import {
   clearChildSessionHistory,
   createChildProfile,
   CreateChildInput,
+  deleteChildProfile,
   ensureFamilyAndStarterChildren,
   loadFamilySessions,
   saveCompletedCoachingSession,
@@ -178,6 +179,19 @@ function StudioApp() {
     );
   }
 
+  async function handleDeleteChildProfile(childId: string) {
+    if (!user) return;
+    await deleteChildProfile(user.uid, childId);
+    setSessions((prev) => prev.filter((s) => s.childId !== childId));
+    setChildrenList((prev) => prev.filter((c) => c.id !== childId));
+    if (activeChildId === childId) {
+      setActiveChildId(null);
+      if (activeView === 'studio') {
+        setActiveView('launcher');
+      }
+    }
+  }
+
   async function handleCreateChild(input: Omit<CreateChildInput, 'sortOrder'>) {
     if (!user) return;
     const created = await createChildProfile(user.uid, {
@@ -307,6 +321,7 @@ function StudioApp() {
           onAcceptConsent={handleAcceptConsent}
           onSaveParentPinHash={handleSaveParentPinHash}
           onClearChildHistory={handleClearChildHistory}
+          onDeleteChildProfile={handleDeleteChildProfile}
         />
       ) : (
         <FamilyLauncher

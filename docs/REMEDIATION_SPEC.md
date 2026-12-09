@@ -39,7 +39,7 @@ This specification documents the engineering remediation applied across the Brig
 - **Disposition**: Refactored (`server.ts` slimmed; routes & WS extracted).
 - **Changes**: Enforced Firebase auth, rate limits, daily quotas, input validation, SSE phrase-level TTS streaming (`res.on('close')` guarded by `!res.writableEnded`), and `/api/tutor/usage`.
 - **Dependencies**: `server/auth.ts`, `server/usageMonitor.ts`, `server/providers/*`.
-- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/summarize`, and `GET /usage` verified in `tests/routes.test.ts` & `tests/usageMonitor.test.ts`.
+- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/summarize`, `GET /usage`, and `/ws/live` WebSocket auth (`4401` on missing/invalid tokens, verified `ownerId` enforcement, `4429` daily quota) verified in `tests/routes.test.ts`, `tests/usageMonitor.test.ts`, and `tests/wsAuth.test.ts`.
 
 ---
 
@@ -72,7 +72,7 @@ This specification documents the engineering remediation applied across the Brig
 - **Changes**:
   - `FamilyLauncher.tsx`: Added empty-state **"Add Your First Learner"** onboarding form, **"+ Add Learner"** drawer, optional **"Load Sample Demo Profiles (Optional)"** action, `Next recommended` unit, and 3-tier summary (`Participation · Understanding · Mastery`) per child card.
   - `CoachingStudio.tsx`: Uses `getSubjectSuggestionsForChild(child)`, displays unit `term`, `subtopics`, `nerdcReference`, curated `Load Curated Check Question` trigger, zero-penalty `Skip / Take a Breath`, and `aria-live="polite"` accessibility announcements.
-  - `ParentCorner.tsx`: Replaced arithmetic unlock with Google re-auth + PBKDF2 PIN + lockout; handles zero-learner empty state cleanly; added 3-tier progress cards, curriculum mastery list, JSON export, and child history reset.
+  - `ParentCorner.tsx`: Replaced arithmetic unlock with Google re-auth + PBKDF2 PIN + lockout; handles zero-learner empty state cleanly; added 3-tier progress cards, curriculum mastery list, JSON export, session history reset, and permanent learner profile deletion (`deleteChildProfile`).
   - `ChildProgressChart.tsx`: Uses `getSubjectSuggestionsForChild(child)` and separates `Practice %` from `Verified Mastery %` in Recharts timelines and per-subject bar charts.
 - **Dependencies**: `src/data/curriculumCatalog.ts`, `recharts`, `lucide-react`.
 - **Acceptance Criteria & Tests**: `npm run build` and `npm run lint` succeed cleanly.
@@ -91,5 +91,5 @@ This specification documents the engineering remediation applied across the Brig
 ### `.env.example`, `README.md`, `.github/workflows/ci.yml`, `tests/*.test.ts`
 - **Responsibility**: Environment hygiene, engineering documentation, CI pipeline, and automated verification (`node --import tsx --test tests/*.test.ts`).
 - **Disposition**: Added / Updated.
-- **Changes**: Added CI workflow (`lint`, `test`, `eslint firestore.rules`, `build`), documented `DAILY_TUTOR_QUOTA_PER_PARENT`, and expanded test suites (`curriculum.test.ts`, `validation.test.ts`, `routes.test.ts`, `usageMonitor.test.ts`).
+- **Changes**: Added CI workflow (`lint`, `test`, `eslint firestore.rules`, `build`), documented `DAILY_TUTOR_QUOTA_PER_PARENT`, and expanded test suites (`badges.test.ts`, `curriculum.test.ts`, `schemas.test.ts`, `validation.test.ts`, `routes.test.ts`, `usageMonitor.test.ts`, `wsAuth.test.ts`).
 - **Acceptance Criteria & Tests**: `npm test` passes all unit and route integration tests with exit code `0`.

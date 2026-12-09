@@ -15,7 +15,7 @@ BrightDesk Coach intentionally standardizes on a unified TypeScript architecture
 - **Server-Side Auth & Rate/Quota Limits**: Every `/api/tutor/*` endpoint and `/ws/live` WebSocket session verifies the parent's Firebase ID token before calling Gemini, enforces per-minute rate limits, caps daily per-parent AI calls (`DAILY_TUTOR_QUOTA_PER_PARENT`), and sanitizes audio/text payloads.
 - **Educational Accommodations Only**: Learner profiles store non-diagnostic learning accommodations (pacing, visual support, quiet breaks) rather than medical or clinical notes.
 - **Parent Corner Verification**: Access to Parent Corner requires Google account re-authentication or an optional salted PBKDF2 Parent Quick PIN with brute-force lockout.
-- **Consent, Export & Deletion**: Explicit parental AI coaching consent is required before a child starts coaching (`ParentalConsentCard.tsx`), and parents can export all family records as JSON or delete any child's history in `ParentCorner.tsx`.
+- **Consent, Export & Deletion**: Explicit parental AI coaching consent is required before a child starts coaching (`ParentalConsentCard.tsx`), and parents can export all family records as JSON, reset a child's session history, or permanently delete a learner profile and its session logs in `ParentCorner.tsx`.
 
 ## Curriculum Engine & Three-Tier Progress Model
 

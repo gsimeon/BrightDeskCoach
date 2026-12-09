@@ -48,6 +48,7 @@ interface ParentCornerProps {
   onAcceptConsent: () => Promise<void>;
   onSaveParentPinHash: (pinHash: string) => Promise<void>;
   onClearChildHistory: (childId: string) => Promise<void>;
+  onDeleteChildProfile: (childId: string) => Promise<void>;
 }
 
 const MAX_PIN_ATTEMPTS = 5;
@@ -62,6 +63,7 @@ export function ParentCorner({
   onAcceptConsent,
   onSaveParentPinHash,
   onClearChildHistory,
+  onDeleteChildProfile,
 }: ParentCornerProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [reauthing, setReauthing] = useState(false);
@@ -84,6 +86,8 @@ export function ParentCorner({
   const [recordingConsent, setRecordingConsent] = useState(false);
   const [confirmClearChildId, setConfirmClearChildId] = useState<string | null>(null);
   const [clearingChild, setClearingChild] = useState(false);
+  const [confirmDeleteChildId, setConfirmDeleteChildId] = useState<string | null>(null);
+  const [deletingChild, setDeletingChild] = useState(false);
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
 
   const [selectedChildId, setSelectedChildId] = useState(childrenList[0]?.id ?? '');
@@ -99,6 +103,7 @@ export function ParentCorner({
     setChildDraft({ ...child });
     setChildSavedFlag(false);
     setConfirmClearChildId(null);
+    setConfirmDeleteChildId(null);
   }
 
   async function handleGoogleReauth() {
@@ -250,11 +255,41 @@ export function ParentCorner({
     try {
       await onClearChildHistory(child.id);
       setConfirmClearChildId(null);
+      if (childDraft?.id === child.id) {
+        setChildDraft({
+          ...childDraft,
+          lastTopicSummary: 'Cleared by parent — ready for a fresh start.',
+          starsEarned: 0,
+          sessionsCompleted: 0,
+          earnedBadges: [],
+        });
+      }
       setPrivacyNotice(`Cleared saved session history, stars, and badges for ${child.name}.`);
     } catch (err) {
       setPrivacyNotice(err instanceof Error ? err.message : 'Unable to clear child history.');
     } finally {
       setClearingChild(false);
+    }
+  }
+
+  async function handleConfirmDeleteChild(child: ChildProfile) {
+    setDeletingChild(true);
+    setPrivacyNotice(null);
+    try {
+      await onDeleteChildProfile(child.id);
+      const remaining = childrenList.filter((c) => c.id !== child.id);
+      const nextChild = remaining[0] ?? null;
+      setSelectedChildId(nextChild?.id ?? '');
+      setChildDraft(nextChild ? { ...nextChild } : null);
+      setConfirmDeleteChildId(null);
+      setConfirmClearChildId(null);
+      setPrivacyNotice(`Deleted ${child.name}'s learner profile and saved session records.`);
+    } catch (err) {
+      setPrivacyNotice(
+        err instanceof Error ? err.message : 'Unable to delete learner profile.'
+      );
+    } finally {
+      setDeletingChild(false);
     }
   }
 
@@ -478,47 +513,92 @@ export function ParentCorner({
             </div>
 
             {activeChild && (
-              <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold text-slate-800">
-                      Reset {activeChild.name}&apos;s Saved History
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Deletes saved session logs and resets stars and badges for {activeChild.name}.
-                    </p>
-                  </div>
+              <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Manage {activeChild.name}&apos;s Saved Records
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Reset session logs and stars while keeping the profile, or permanently delete{' '}
+                    {activeChild.name}&apos;s learner profile and history.
+                  </p>
                 </div>
-                {confirmClearChildId === activeChild.id ? (
-                  <div className="flex flex-wrap items-center gap-2">
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {confirmClearChildId === activeChild.id ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={clearingChild || deletingChild}
+                        onClick={() => void handleConfirmClearChild(activeChild)}
+                        className="min-h-[38px] px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {clearingChild && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        )}
+                        <span>Confirm Reset History</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingChild}
+                        onClick={() => setConfirmClearChildId(null)}
+                        className="min-h-[38px] px-3.5 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={deletingChild}
+                      onClick={() => {
+                        setConfirmDeleteChildId(null);
+                        setConfirmClearChildId(activeChild.id);
+                      }}
+                      className="min-h-[38px] px-4 py-1.5 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-amber-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Clear {activeChild.name}&apos;s History</span>
+                    </button>
+                  )}
+
+                  {confirmDeleteChildId === activeChild.id ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={deletingChild || clearingChild}
+                        onClick={() => void handleConfirmDeleteChild(activeChild)}
+                        className="min-h-[38px] px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {deletingChild && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        )}
+                        <span>Confirm Delete Profile</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingChild}
+                        onClick={() => setConfirmDeleteChildId(null)}
+                        className="min-h-[38px] px-3.5 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
                       disabled={clearingChild}
-                      onClick={() => void handleConfirmClearChild(activeChild)}
-                      className="min-h-[38px] px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      onClick={() => {
+                        setConfirmClearChildId(null);
+                        setConfirmDeleteChildId(activeChild.id);
+                      }}
+                      className="min-h-[38px] px-4 py-1.5 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-rose-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      {clearingChild && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                      <span>Confirm Clear {activeChild.name}</span>
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Delete {activeChild.name}&apos;s Profile</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={clearingChild}
-                      onClick={() => setConfirmClearChildId(null)}
-                      className="min-h-[38px] px-3.5 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearChildId(activeChild.id)}
-                    className="min-h-[38px] px-4 py-1.5 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-rose-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Clear {activeChild.name}&apos;s History</span>
-                  </button>
-                )}
+                  )}
+                </div>
               </div>
             )}
           </div>

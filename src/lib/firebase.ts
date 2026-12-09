@@ -558,6 +558,33 @@ export async function clearChildSessionHistory(
   }
 }
 
+export async function deleteChildProfile(
+  uid: string,
+  childId: string
+): Promise<void> {
+  const cleanChildId = sanitizeId(childId);
+  const childPath = `families/${uid}/children/${cleanChildId}`;
+  try {
+    const q = query(
+      collection(db, 'families', uid, 'sessions'),
+      where('ownerId', '==', uid),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      const data = d.data() as { childId?: string };
+      if (data.childId === cleanChildId) {
+        batch.delete(d.ref);
+      }
+    }
+    batch.delete(doc(db, 'families', uid, 'children', cleanChildId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, childPath);
+  }
+}
+
 export async function updateChildTuning(
   uid: string,
   child: ChildProfile

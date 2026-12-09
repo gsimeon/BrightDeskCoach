@@ -1,0 +1,293 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'http';
+import { WebSocket } from 'ws';
+import { TutorProviderBundle } from '../server/providers/types';
+import { checkAndRecordDailyUsage, resetUsageBucketsForTest } from '../server/usageMonitor';
+import { attachLiveVoiceWebSocket } from '../server/ws/liveBridge';
+
+function createMockWsProviders(
+  onConnect?: (childOwnerId: string, childName: string) => void,
+  onText?: (text: string) => void
+): TutorProviderBundle {
+  return {
+    isConfigured: () => true,
+    text: {
+      async generateStructuredTurn() {
+        throw new Error('Unused in WS test');
+      },
+      async *streamTurnText() {
+        yield '';
+      },
+      async summarizeSession() {
+        return { highlightSummary: '', nextStepTip: '', starsAwarded: 1 };
+      },
+    },
+    transcription: {
+      async transcribeAudio() {
+        return '';
+      },
+    },
+    speech: {
+      async *streamSpeechPcm() {
+        yield '';
+      },
+      async synthesizeSpeechWav() {
+        return '';
+      },
+    },
+    live: {
+      async connectLiveSession({ child }) {
+        onConnect?.(child.ownerId, child.name);
+        return {
+          sendAudioFrame() {},
+          sendText(text: string) {
+            onText?.(text);
+          },
+          close() {},
+        };
+      },
+    },
+  };
+}
+
+async function startWsServer(options: {
+  providers: TutorProviderBundle;
+  verifyToken: (idToken: string) => Promise<{ uid: string; email: string }>;
+}) {
+  const server = http.createServer((_req, res) => {
+    res.statusCode = 404;
+    res.end();
+  });
+  const wss = attachLiveVoiceWebSocket(server, options);
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address() as { port: number };
+  return {
+    server,
+    wss,
+    wsUrl: `ws://127.0.0.1:${addr.port}/ws/live`,
+    async shutdown() {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function waitForCloseAndMessages(ws: WebSocket): Promise<{
+  code: number;
+  messages: Array<Record<string, unknown>>;
+}> {
+  return new Promise((resolve, reject) => {
+    const messages: Array<Record<string, unknown>> = [];
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for WS close')), 3000);
+    ws.on('message', (raw) => {
+      messages.push(JSON.parse(raw.toString()) as Record<string, unknown>);
+    });
+    ws.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, messages });
+    });
+    ws.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+test('WebSocket /ws/live rejects init without idToken (4401)', async () => {
+  resetUsageBucketsForTest();
+  let connected = false;
+  const ctx = await startWsServer({
+    providers: createMockWsProviders(() => {
+      connected = true;
+    }),
+    verifyToken: async () => ({ uid: 'parent-1', email: 'parent@example.com' }),
+  });
+
+  try {
+    const ws = new WebSocket(ctx.wsUrl);
+    const closedPromise = waitForCloseAndMessages(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        subject: 'Mathematics',
+        topic: 'Fractions',
+      })
+    );
+
+    const { code, messages } = await closedPromise;
+    assert.equal(code, 4401);
+    assert.equal(connected, false);
+    assert.ok(messages.some((m) => m.type === 'error'));
+  } finally {
+    await ctx.shutdown();
+  }
+});
+
+test('WebSocket /ws/live rejects invalid or expired idToken (4401)', async () => {
+  resetUsageBucketsForTest();
+  let connected = false;
+  const ctx = await startWsServer({
+    providers: createMockWsProviders(() => {
+      connected = true;
+    }),
+    verifyToken: async () => {
+      throw new Error('Firebase ID token has expired.');
+    },
+  });
+
+  try {
+    const ws = new WebSocket(ctx.wsUrl);
+    const closedPromise = waitForCloseAndMessages(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'bad-token-123',
+        subject: 'English',
+        topic: 'Phonics',
+      })
+    );
+
+    const { code, messages } = await closedPromise;
+    assert.equal(code, 4401);
+    assert.equal(connected, false);
+    assert.equal(messages[0]?.type, 'error');
+    assert.match(String(messages[0]?.message), /expired/i);
+  } finally {
+    await ctx.shutdown();
+  }
+});
+
+test('WebSocket /ws/live enforces verified ownerId and allows authenticated tutoring turns', async () => {
+  resetUsageBucketsForTest();
+  let capturedOwnerId = '';
+  let capturedChildName = '';
+  let capturedText = '';
+
+  const ctx = await startWsServer({
+    providers: createMockWsProviders(
+      (ownerId, childName) => {
+        capturedOwnerId = ownerId;
+        capturedChildName = childName;
+      },
+      (text) => {
+        capturedText = text;
+      }
+    ),
+    verifyToken: async (token) => {
+      assert.equal(token, 'valid-parent-token');
+      return { uid: 'verified-parent-uid', email: 'parent@example.com' };
+    },
+  });
+
+  try {
+    const ws = new WebSocket(ctx.wsUrl);
+    const incomingMessages: Array<Record<string, unknown>> = [];
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for ready')), 3000);
+      ws.on('message', (raw) => {
+        const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+        incomingMessages.push(parsed);
+        if (parsed.type === 'ready') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'valid-parent-token',
+        child: {
+          id: 'learner-1',
+          ownerId: 'spoofed-other-family-uid',
+          name: 'Ada',
+          age: 8,
+          primaryLevel: 'Primary 3',
+          gradeLevel: 'Grade 3',
+          learningTrack: 'Core Literacy',
+          speechMode: 'live_conversation',
+          pauseToleranceMs: 2500,
+          readingSpeed: 'steady',
+          visualSupportLevel: 'balanced',
+          favoriteSubjects: ['Mathematics'],
+        },
+        subject: 'Mathematics',
+        topic: 'Whole Numbers & Place Value',
+      })
+    );
+
+    await readyPromise;
+    assert.equal(capturedOwnerId, 'verified-parent-uid');
+    assert.equal(capturedChildName, 'Ada');
+    assert.equal(incomingMessages[0]?.type, 'ready');
+
+    ws.send(JSON.stringify({ type: 'text', text: 'Ten ones make one ten.' }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(capturedText, 'Ten ones make one ten.');
+
+    const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()));
+    ws.close();
+    await closed;
+  } finally {
+    await ctx.shutdown();
+  }
+});
+
+test('WebSocket /ws/live enforces daily parent quota (4429)', async () => {
+  resetUsageBucketsForTest();
+  const prevLimit = process.env.DAILY_TUTOR_QUOTA_PER_PARENT;
+  process.env.DAILY_TUTOR_QUOTA_PER_PARENT = '10';
+
+  for (let i = 0; i < 10; i += 1) {
+    checkAndRecordDailyUsage('ws-quota-parent', 'live_session');
+  }
+
+  const ctx = await startWsServer({
+    providers: createMockWsProviders(),
+    verifyToken: async () => ({ uid: 'ws-quota-parent', email: 'quota@example.com' }),
+  });
+
+  try {
+    const ws = new WebSocket(ctx.wsUrl);
+    const closedPromise = waitForCloseAndMessages(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'tok-1',
+        child: { id: 'c1', name: 'Ada', age: 8 },
+        subject: 'English',
+        topic: 'Phonics',
+      })
+    );
+
+    const { code, messages } = await closedPromise;
+    assert.equal(code, 4429);
+    assert.equal(messages[0]?.type, 'error');
+    assert.match(String(messages[0]?.message), /limit/i);
+  } finally {
+    if (prevLimit === undefined) {
+      delete process.env.DAILY_TUTOR_QUOTA_PER_PARENT;
+    } else {
+      process.env.DAILY_TUTOR_QUOTA_PER_PARENT = prevLimit;
+    }
+    resetUsageBucketsForTest();
+    await ctx.shutdown();
+  }
+});
