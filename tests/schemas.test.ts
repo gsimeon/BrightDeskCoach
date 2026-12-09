@@ -90,3 +90,35 @@ test('parseSessionSummaryResponse clamps starsAwarded and handles empty fallback
   assert.equal(fallback.starsAwarded, 2);
   assert.ok(fallback.highlightSummary.includes('Irene'));
 });
+
+test('parseTutorTurnJson prevents inconsistent low-score mastery claims', () => {
+  const inconsistent = JSON.stringify({
+    coachReply: 'Good try!',
+    feedbackTone: 'guide',
+    feedbackLabel: 'Keep practicing',
+    earnedStar: true,
+    masteryCheck: {
+      assessed: true,
+      objectiveMet: true,
+      status: 'mastered',
+      score: 45,
+      evidenceNote: 'Attempted check.',
+    },
+    stageCard: {
+      title: 'Fractions',
+      promptDisplay: 'Try one more',
+      choices: ['1/2', '1/4'],
+    },
+  });
+
+  const parsed = parseTutorTurnJson(inconsistent, {
+    topic: 'Fractions',
+    stepNumber: 1,
+    hadStudentInput: true,
+    isMasteryCheck: true,
+  });
+
+  assert.equal(parsed.masteryCheck?.assessed, true);
+  assert.equal(parsed.masteryCheck?.objectiveMet, false);
+  assert.equal(parsed.masteryCheck?.status, 'developing');
+});

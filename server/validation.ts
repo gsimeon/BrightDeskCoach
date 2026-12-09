@@ -1,3 +1,4 @@
+import { CURRICULUM_CATALOG } from '../src/data/curriculumCatalog';
 import {
   ChildProfile,
   CoachingLanguage,
@@ -166,6 +167,17 @@ export function validateCurriculumUnitContext(
   const obj = raw as Record<string, unknown>;
   const id = sanitizePlainText(obj.id, 64);
   if (!id) return null;
+
+  const authoritative = CURRICULUM_CATALOG.find((unit) => unit.id === id);
+  if (authoritative) {
+    return {
+      id: authoritative.id,
+      levelBand: authoritative.levelBand,
+      levelLabel: authoritative.levelLabel,
+      objectives: authoritative.objectives.slice(0, 4),
+      assessmentCriteria: authoritative.assessmentCriteria,
+    };
+  }
 
   const rawBand = obj.levelBand;
   const levelBand =

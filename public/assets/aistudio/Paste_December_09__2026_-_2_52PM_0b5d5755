@@ -1,0 +1,395 @@
+BrightDeskCoach — file-by-file remediation specification
+Planning only — repository unchanged
+BrightDeskCoach will be treated as the renamed BrightSteps project, not as a separate product. The target architecture is therefore the original agreed design:
+- Frontend: Next.js, TypeScript and PWA.
+- Backend: FastAPI, organised as a modular monolith.
+- Database: PostgreSQL, with Alembic migrations.
+- AI: Provider-independent interfaces, initially supporting Gemini.
+- Learning model: Structured, versioned Nigerian curriculum from Nursery through SSS3.
+- Core users: Parents and learners, with parent-managed learner profiles and progress.
+My recommendation is to preserve the existing bright interface, learner-selection experience and useful tutoring/voice work. The remediation should replace the mismatched backend and data foundations in controlled stages—not discard the working product and rebuild everything indiscriminately.
+
+This specification defines the intended changes, file ownership, dependencies and acceptance criteria. It does not authorise repository edits.
+1. Important update from the latest source inspection
+The current repository is more developed than the earlier review snapshot suggested. I rechecked the relevant source files before preparing this plan.
+Area	What the current source shows	What still needs attention
+Express backend	Already split into tutor routes, provider, WebSocket bridge, validation, authentication and usage modules	Replace the Express backend with FastAPI, not simply reorganise it
+Authentication	server/auth.ts verifies Firebase ID tokens; tutor routes use parent authentication; the live WebSocket has a token-verification flow	Carry the same verified identity and ownership controls into FastAPI
+Rate limiting	Per-minute limits and daily quotas exist	Current counters are process-local memory; make them persistent/shared
+Learner data	firebase.ts supports parent and learner profiles; Firestore rules restrict family access	Move the authoritative records to PostgreSQL and stop client-side Firestore writes
+Curriculum	curriculumCatalog.ts contains structured units, levels, objectives, lesson content and assessment criteria	Move it into a versioned, reviewed backend curriculum catalogue
+Parent controls	Parent re-authentication, optional PIN, consent, export and deletion flows are present in the UI	Make sensitive operations server-authorised and auditable
+PWA	Vite PWA configuration and a manifest are present in vite.config.ts	Preserve installability when moving to Next.js; verify offline behaviour
+Documentation	README.md now describes the current architecture and controls	Rewrite it to describe the agreed FastAPI/PostgreSQL target
+
+This changes the remediation emphasis: we are not starting from an unstructured prototype. There is useful engineering to preserve. In particular, the existing provider abstraction, validation logic, learner experience and curriculum definitions should inform the new implementation.
+
+One qualification: source inspection is not a runtime security audit. I have not run the application, tests, migrations or penetration tests.
+2. Target repository structure
+I recommend a monorepo so the frontend, API, curriculum contracts and deployment configuration can evolve together.
+brightdeskcoach/
+├── frontend/
+│   ├── app/
+│   ├── components/
+│   ├── features/
+│   │   ├── family/
+│   │   ├── learners/
+│   │   ├── coaching/
+│   │   ├── curriculum/
+│   │   └── parent/
+│   ├── lib/
+│   ├── public/
+│   ├── tests/
+│   └── package.json
+│
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── api/
+│   │   │   ├── router.py
+│   │   │   └── routes/
+│   │   ├── core/
+│   │   ├── db/
+│   │   ├── models/
+│   │   ├── schemas/
+│   │   ├── repositories/
+│   │   ├── services/
+│   │   ├── ai/
+│   │   └── curriculum/
+│   ├── alembic/
+│   ├── tests/
+│   ├── pyproject.toml
+│   └── alembic.ini
+│
+├── shared/
+│   └── api-contracts/
+├── scripts/
+│   └── migration/
+├── docs/
+├── .github/
+│   └── workflows/
+├── .env.example
+├── .gitignore
+└── README.md
+
+
+Migration principle: build the FastAPI backend alongside the existing application first. Do not delete the Express implementation or Firestore integration until the replacement endpoints have passed their acceptance tests and the data migration has been reconciled.
+
+3. File-by-file remediation plan
+The table distinguishes files to replace, refactor, preserve, and add. New files are proposed target paths, not claims that they already exist.
+A. Repository root and project configuration
+Current file	Action	Specification
+package.json	Refactor	Convert root scripts into workspace commands for frontend, backend and tests. Remove server-side Express dependencies from the frontend workspace once migration is complete.
+README.md	Replace	Document the approved Next.js + FastAPI + PostgreSQL architecture, setup, environment variables, data model, API conventions, development commands and deployment process.
+vite.config.ts	Retire after migration	Its PWA configuration is useful reference material. Move required manifest, service-worker and caching behaviour into the Next.js PWA implementation.
+tsconfig.json	Refactor	Move frontend TypeScript configuration into frontend/tsconfig.json. Preserve strict typing and path aliases.
+package-lock.json	Add	Generate and commit a lockfile for the frontend workspace so installs are reproducible.
+.env.example	Add/update	Document frontend public variables separately from backend secrets. Never put Gemini keys, database credentials or signing secrets in browser-exposed variables.
+.gitignore	Refactor	Exclude Python virtual environments, caches, build outputs, local databases, .env files and generated secrets.
+firebase-applet-config.json	Retire from persistence path	Remove Firestore as the application data store. If Firebase Authentication remains during transition, keep only the configuration needed for that identity service. Confirm the current Firebase project is dedicated to BrightDeskCoach before retaining it.
+
+B. FastAPI application foundation
+New file	Responsibility	Acceptance criteria
+backend/pyproject.toml	Python dependencies and tooling	Pinned compatible dependency ranges, test/lint/type-check commands and reproducible environment setup.
+backend/app/main.py	FastAPI application entry point	Creates the application, registers routers, configures middleware and lifecycle management. No business logic in this file.
+backend/app/api/router.py	API composition	Registers versioned routes under /api/v1.
+backend/app/core/config.py	Settings	Loads validated settings from environment; fails safely when required production secrets are missing.
+backend/app/core/security.py	Authentication and authorization	Verifies Firebase ID tokens during the transition, resolves the parent identity and provides reusable authorization dependencies.
+backend/app/core/logging.py	Structured logging	Request IDs, useful operational events and redaction of tokens, secrets, raw audio and unnecessary learner information.
+backend/app/core/errors.py	Error handling	Consistent error response format; no stack traces or provider secrets exposed to clients.
+backend/app/db/session.py	Database connection and sessions	Configures SQLAlchemy engine/session lifecycle; one appropriately scoped session per request.
+backend/app/db/base.py	ORM metadata	Central model metadata for Alembic migrations.
+backend/app/db/dependencies.py	Database dependency	Provides and closes database sessions consistently.
+backend/alembic/	Database migrations	Versioned, reviewable schema changes; production schema changes must run through migrations, not application startup table creation.
+
+FastAPI's dependency system supports reusable authentication and database dependencies, while its SQL database guidance recommends migration scripts for production rather than relying on startup table creation. 
+FastAPI+1
+
+C. Database models and schemas
+The following files should become the authoritative representation of family, learner, curriculum and learning progress data.
+New file	Main records / fields	Important rules
+backend/app/models/family.py	Family: id, owner identity, display name, consent status, timestamps	One parent account owns its family records.
+backend/app/models/learner.py	Learner: family id, name, age, class, learning preferences, avatar, status	Every learner must belong to a family. No client-supplied family ownership.
+backend/app/models/curriculum.py	Curriculum version, level, subject, term, strand, topic, subtopic, objectives and prerequisites	Versioned content; published curriculum should not be silently overwritten.
+backend/app/models/lesson.py	Lesson, learning objective links, examples, guided steps and activities	Lessons must reference valid curriculum records.
+backend/app/models/assessment.py	Assessment, questions, answer options, marking rubric and threshold	Correct answers and marking rules are controlled by the backend.
+backend/app/models/session.py	Coaching session, learner, lesson, status, duration and timestamps	A session must belong to a learner owned by the authenticated family.
+backend/app/models/assessment_result.py	Attempt, response, score, objective outcome and evidence	Keep participation separate from demonstrated understanding.
+backend/app/models/mastery.py	Learner, objective, status, evidence count, last assessed date	Mastery must be based on defined evidence, not conversation volume.
+backend/app/models/consent.py	Consent version, parent, accepted timestamp and withdrawal status	Preserve a record of what the parent agreed to and when.
+backend/app/models/audit_event.py	Actor, action, target, timestamp and safe metadata	Record sensitive parent actions without logging secrets or unnecessary child content.
+
+Database design decisions
+- Use UUID primary keys for application records.
+- Use foreign keys to enforce family → learner → session relationships.
+- Add indexes for family ownership, learner sessions, curriculum lookups and progress queries.
+- Use database transactions for multi-record operations.
+- Define deletion and retention behaviour before storing production learner data.
+- Do not store raw voice recordings by default. Store only the minimum transcript or derived learning evidence needed for the product, subject to the consent and retention policy.
+D. API request and response schemas
+New file	Purpose
+backend/app/schemas/auth.py	Authenticated parent identity and account response.
+backend/app/schemas/family.py	Family creation, update and response validation.
+backend/app/schemas/learner.py	Learner creation, update and response validation.
+backend/app/schemas/curriculum.py	Curriculum unit and lesson response contracts.
+backend/app/schemas/coaching.py	Start-session, submit-answer and tutor-response contracts.
+backend/app/schemas/assessment.py	Assessment attempt and marking result contracts.
+backend/app/schemas/progress.py	Participation, understanding and mastery summaries.
+backend/app/schemas/parent.py	Parent settings, consent, export and deletion request contracts.
+shared/api-contracts/	OpenAPI-generated or otherwise synchronised TypeScript contracts for frontend/API communication.
+
+The frontend must not be allowed to set trusted fields such as owner_id, family_id, mastery_status, mastery_score or earned_mastery directly. The backend derives ownership from the authenticated user and calculates learning outcomes.
+E. Repositories and business services
+New file	Responsibility
+backend/app/repositories/family_repository.py	Family persistence and ownership-scoped retrieval.
+backend/app/repositories/learner_repository.py	Learner CRUD, always scoped to the authenticated family.
+backend/app/repositories/curriculum_repository.py	Retrieve published curriculum versions and units.
+backend/app/repositories/session_repository.py	Create and retrieve coaching sessions.
+backend/app/repositories/progress_repository.py	Retrieve and update evidence-based learner progress.
+backend/app/services/family_service.py	Family onboarding and settings.
+backend/app/services/learner_service.py	Learner profile lifecycle and educational preferences.
+backend/app/services/teaching_service.py	Lesson sequencing, teaching turns and next-step selection.
+backend/app/services/assessment_service.py	Assessment generation, answer evaluation and rubric validation.
+backend/app/services/progress_service.py	Progress aggregation and mastery calculation.
+backend/app/services/consent_service.py	Consent checks, updates and withdrawal.
+backend/app/services/export_service.py	Parent data export and deletion workflows.
+
+Important correction to the current implementation: server/validation.ts sanitises a client-supplied learner object and assigns the authenticated UID as its owner. That is useful input validation, but the target backend must additionally retrieve the learner by ID from PostgreSQL and verify that the record belongs to the authenticated family. Similarly, the curriculum objectives used for tutoring should be retrieved from the published backend catalogue, not accepted as authoritative merely because they came from the browser.
+F. AI and voice services
+The existing Gemini implementation should inform the new provider adapter. It should not become the whole teaching system.
+New file	Specification
+backend/app/ai/provider_interface.py	Defines provider-independent text, structured response, transcription, speech and live-session interfaces.
+backend/app/ai/gemini_provider.py	Implements the first provider using Gemini.
+backend/app/ai/speech_provider.py	Defines speech generation and playback contracts.
+backend/app/ai/transcription_provider.py	Defines speech-to-text contracts.
+backend/app/ai/prompt_builder.py	Builds prompts from verified learner, lesson and curriculum context.
+backend/app/ai/output_validator.py	Validates structured AI output before it reaches the application.
+backend/app/ai/safety.py	Applies age-appropriate response boundaries, input limits and escalation behaviour.
+backend/app/services/voice_service.py	Coordinates audio input, transcription, tutoring and audio output.
+
+The new provider contract should allow another model provider to be added without rewriting teaching, assessment or progress services.
+
+Assessment rule: retain effort stars as a participation/encouragement mechanism. Do not treat an AI-generated star or a positive conversational response as proof of mastery. The current server/schemas.ts already separates mastery checks from ordinary guided-practice turns; the new service should preserve and strengthen that separation. Assessment outcomes should be tied to a specific objective, rubric and recorded evidence.
+G. API route files
+New file	Main endpoints
+backend/app/api/routes/auth.py	GET /auth/me
+backend/app/api/routes/families.py	GET /families/me, PATCH /families/me
+backend/app/api/routes/learners.py	GET /learners, POST /learners, GET /learners/{id}, PATCH /learners/{id}, DELETE /learners/{id}
+backend/app/api/routes/curriculum.py	GET /curriculum/levels, GET /curriculum/subjects, GET /curriculum/units, GET /curriculum/units/{id}
+backend/app/api/routes/lessons.py	GET /lessons/recommended, GET /lessons/{id}
+backend/app/api/routes/coaching.py	POST /coaching/sessions, POST /coaching/sessions/{id}/turns, POST /coaching/sessions/{id}/complete
+backend/app/api/routes/assessments.py	POST /assessments/{id}/attempts, GET /assessments/attempts/{id}
+backend/app/api/routes/progress.py	GET /learners/{id}/progress, GET /learners/{id}/mastery
+backend/app/api/routes/parent.py	Consent, export, history reset and parent settings operations
+backend/app/api/routes/health.py	Liveness and readiness checks, without exposing secrets or infrastructure details
+
+The API should use a consistent /api/v1 prefix and return predictable error structures. The live voice endpoint can be added as a FastAPI WebSocket route after the authenticated HTTP coaching workflow is stable.
+H. Existing frontend files
+The existing UI should be treated as an asset to preserve, not a disposable prototype.
+Current file	Action	Target
+src/App.tsx	Refactor	frontend/app/ and shared application layout
+src/main.tsx	Retire	Next.js application entry point
+src/components/FamilyLauncher.tsx	Preserve and refactor	frontend/features/family/FamilyLauncher.tsx
+src/components/CoachingStudio.tsx	Preserve and refactor	frontend/features/coaching/CoachingStudio.tsx
+src/components/ParentCorner.tsx	Refactor	frontend/features/parent/ParentDashboard.tsx
+src/components/ChildAvatar.tsx	Preserve	frontend/components/ChildAvatar.tsx
+src/components/ChildProgressChart.tsx	Refactor	frontend/features/learners/ChildProgressChart.tsx
+src/lib/firebase.ts	Replace gradually	frontend/lib/api-client.ts and frontend/lib/auth.ts
+src/lib/audioEngine.ts	Preserve and test	frontend/features/coaching/audio/
+src/data/curriculum.ts	Retire as runtime authority	Backend curriculum API; retain only display helpers where appropriate
+src/data/curriculumCatalog.ts	Migrate and then retire as runtime authority	Backend curriculum seed/import files
+src/data/badges.ts	Refactor	frontend/features/learners/badges.ts plus backend award validation
+src/types.ts	Refactor	Generated or synchronised API types
+vite.config.ts	Retire after Next.js migration	Next.js configuration and PWA setup
+
+UI requirements
+- Retain the bright, welcoming visual direction.
+- Keep learner selection simple and friendly.
+- Keep voice optional: learners must be able to type, tap choices, listen again or use visual prompts.
+- Make the lesson objective, current activity and next action easy to understand.
+- Provide clear microphone permission, network, transcription and AI failure states.
+- Keep Parent Dashboard reports evidence-based, not merely a display of accumulated stars.
+- Maintain responsive layouts, keyboard access, visible focus, readable contrast and reduced-motion support.
+I would not redesign the entire Coaching Studio before the backend contract is stable. First define the API response that drives a lesson turn, then adapt the component to it.
+I. Migration and quality files
+New file	Responsibility
+scripts/migration/export_firestore.py	Export family, learner and session records from the existing Firestore structure.
+scripts/migration/import_postgres.py	Import and transform exported records into PostgreSQL.
+scripts/migration/validate_migration.py	Compare source and destination record counts, IDs, ownership and key fields.
+scripts/migration/README.md	Document backup, dry run, import, reconciliation and rollback.
+backend/tests/conftest.py	Shared backend test fixtures.
+backend/tests/test_auth.py	Valid, invalid, expired and unverified identity tests.
+backend/tests/test_family_isolation.py	Prevent one family accessing another family's learners and sessions.
+backend/tests/test_learners.py	Learner creation, update and deletion tests.
+backend/tests/test_curriculum.py	Curriculum retrieval, versioning and class coverage tests.
+backend/tests/test_coaching.py	Tutor request validation and lesson workflow tests.
+backend/tests/test_assessments.py	Assessment scoring and mastery rules.
+backend/tests/test_progress.py	Participation, understanding and mastery aggregation.
+backend/tests/test_consent.py	Consent-required and consent-withdrawn behaviour.
+frontend/tests/	Component, accessibility and user-flow tests.
+.github/workflows/ci.yml	Install, lint, type-check, backend tests, frontend tests and build verification.
+docs/architecture.md	Architecture decisions and component responsibilities.
+docs/data-dictionary.md	Database fields and relationships.
+docs/api-contract.md	API conventions and endpoint examples.
+docs/privacy-and-retention.md	Child-data minimisation, consent, retention, export and deletion policy.
+docs/curriculum-governance.md	Curriculum provenance, review, versioning and publication process.
+
+
+4. Firestore-to-PostgreSQL migration strategy
+This is a critical part of the project. We must not lose existing family or learner records during the architecture transition.
+
+The current Firestore model includes:
+- families/{uid}
+- families/{uid}/children
+- families/{uid}/sessions
+The migration should follow this sequence:
+1. Inventory and backup
+   
+   Export all existing records and record source counts. Preserve a secure, read-only backup before importing anything.
+2. Create the PostgreSQL schema
+   
+   Create families, learners, sessions, curriculum, assessment and progress tables through Alembic migrations.
+3. Dry-run import
+   
+   Transform Firestore documents into PostgreSQL records. Preserve source IDs as external references where useful, and map Firebase UIDs to parent identities.
+4. Reconciliation
+   
+   Compare record counts, relationships, ownership, timestamps and selected record contents. Investigate every mismatch.
+5. Switch backend reads and writes
+   
+   Move the frontend to FastAPI endpoints. Do not leave Firestore and PostgreSQL as competing sources of truth.
+6. Retain rollback capability
+   
+   Keep the original Firestore data intact and restrict writes during the cutover. Do not delete the source database merely because the import script completed.
+My recommendation is to retain Firebase Authentication initially, if it is already serving the parent sign-in flow reliably. FastAPI can verify Firebase ID tokens and use the verified identity to find the corresponding PostgreSQL family record. This avoids combining a database migration with an unnecessary identity-system migration.
+
+The FastAPI security layer must verify tokens, enforce permissions and scope every family-owned database query. Merely extracting a bearer token is not authentication. 
+OWASP Cheat Sheet Series+1
+
+
+5. Curriculum remediation
+The existing src/data/curriculumCatalog.ts is valuable. It already contains a structured catalogue and class-level presets, including Nursery, Primary, JSS and SSS levels. We should migrate and improve that work rather than replace it with a new, empty curriculum.
+
+The backend curriculum record should contain:
+Field	Purpose
+Curriculum version	Identifies the reviewed curriculum release
+Education level	Nursery, Primary, JSS or SSS
+Class	Nursery 1 through SSS 3
+Subject	Mathematics, English Language, Basic Science, etc.
+Term	First, second or third term, where applicable
+Strand / theme	Groups related learning areas
+Topic / subtopic	Defines the lesson content
+Learning objectives	What the learner should demonstrate
+Prerequisites	Knowledge needed before the lesson
+Lesson content	Explanations, examples and activities
+Guided practice	Teaching steps and learner interaction
+Assessment	Questions, marking criteria and explanations
+Mastery criteria	Evidence needed to demonstrate competence
+Provenance	Source document, edition and reference
+Review status	Draft, under review, approved or retired
+Reviewer	Responsible educator or curriculum reviewer
+
+A necessary distinction: the existing catalogue's description of being NERDC-aligned is not, by itself, proof that every lesson has been validated against the relevant official curriculum. Each unit should be checked against authoritative curriculum material and reviewed by qualified educators before being labelled approved.
+
+The database should support every class from the start, but the first production release should contain a smaller, carefully reviewed collection of lessons. A large catalogue of weak or unverified content would be worse than a smaller reliable one.
+
+6. Priority order and implementation gates
+I recommend the following delivery sequence. It limits the risk of changing the frontend, backend, database and curriculum all at once.
+Phase 0 — Architecture and migration baseline
+First
+
+Before implementation
+- Freeze the agreed target architecture.
+- Map existing Firestore fields to PostgreSQL entities.
+- Define API contracts and authentication behaviour.
+- Document the existing frontend flows that must be preserved.
+Exit gate: approved data dictionary, migration plan and API contract.
+
+
+Phase 1 — FastAPI and PostgreSQL foundation
+- Create the backend project.
+- Configure PostgreSQL, SQLAlchemy and Alembic.
+- Implement authentication and family ownership.
+- Add health checks, logging and error handling.
+Exit gate: migrations run successfully; unauthorised and cross-family access tests pass.
+
+
+Phase 2 — Family, learner and curriculum APIs
+- Implement family and learner CRUD.
+- Import the curriculum catalogue.
+- Add curriculum versioning and publication status.
+- Build the first reviewed lesson workflow.
+Exit gate: learners and curriculum are served from PostgreSQL, not browser-side seed data.
+
+
+Phase 3 — AI tutoring and voice
+- Port the Gemini provider behind the new adapter.
+- Implement teaching service and structured responses.
+- Add transcription and speech generation.
+- Implement validated coaching sessions.
+Exit gate: a learner can complete a lesson using text and voice, with appropriate failure handling.
+
+
+Phase 4 — Assessment and progress
+- Implement objective-linked assessment.
+- Separate effort stars, understanding and mastery.
+- Build parent-facing progress reports.
+- Add evidence-based next-lesson recommendations.
+Exit gate: progress reports can be traced to actual lesson and assessment records.
+
+
+Phase 5 — Frontend migration and PWA
+- Move the existing UI to Next.js.
+- Replace Firestore data operations with API calls.
+- Preserve the current visual direction.
+- Rebuild and verify PWA installability and offline shell behaviour.
+Exit gate: the core family-to-lesson-to-progress journey works on desktop and mobile.
+
+
+Phase 6 — Data migration and release readiness
+- Run the Firestore export/import process.
+- Reconcile migrated data.
+- Test consent, export, deletion and access boundaries.
+- Configure CI and deployment environments.
+Exit gate: no unresolved data mismatches, critical security failures or release-blocking tests.
+
+
+7. Critical acceptance tests
+These should be release blockers, not optional improvements.
+Test	Expected result
+Unauthenticated request to a protected API	Rejected
+Invalid or expired identity token	Rejected
+Parent requests another family's learner	Rejected
+Parent changes learner ID in a request	Backend verifies ownership before processing
+Client submits fake curriculum objectives	Backend ignores them and loads approved curriculum
+AI response awards effort stars	Does not automatically increase mastery
+AI returns malformed assessment data	Rejected or safely normalised; no false mastery
+Parent has not accepted required consent	Coaching cannot start
+Parent withdraws consent	Future processing is blocked according to the consent policy
+Database migration is rerun	No duplicate or corrupted records
+Provider becomes unavailable	Learner sees a useful recovery message
+Microphone permission is denied	Text and visual interaction remain available
+PWA opens without network	Cached application shell works; unavailable live services are clearly indicated
+
+8. Main risks I would watch
+1. Changing too much at once: Moving to Next.js, FastAPI and PostgreSQL in one untested cutover creates unnecessary risk. Keep the current frontend operational until the API is ready.
+2. Curriculum quality: Do not confuse having class labels and lesson topics with having a complete, verified Nigerian curriculum.
+3. AI assessment reliability: AI-generated scores should not become authoritative academic records without objective-specific marking rules and evidence.
+4. Child privacy: Keep personal and educational data minimal, restrict access, define retention and provide working export/deletion processes.
+5. Voice reliability: Voice should improve the learning experience, not become a dependency that prevents a learner from using the product.
+6. Cost control: Move rate limits and quotas from process-local memory to a persistent/shared mechanism before operating multiple backend instances.
+9. What I would build first
+My recommendation is to start with Phase 0 and Phase 1, not the frontend migration.
+
+The first implementation milestone should produce:
+- A documented target architecture.
+- PostgreSQL entity and relationship definitions.
+- A FastAPI project with a working health endpoint.
+- Alembic migrations for the initial family and learner tables.
+- Firebase token verification and family-ownership dependencies.
+- Automated authentication and cross-family isolation tests.
+That creates a secure foundation for the curriculum and tutoring work without destabilising the existing user experience.
+
+The repository remains unchanged. This is a remediation specification based on the source files inspected; no code has been written, no migration has run and no tests have been executed.
+
+My next recommended deliverable is a Phase 0 implementation blueprint: the exact PostgreSQL schema, Alembic migration sequence, FastAPI endpoint contracts, Firebase-to-PostgreSQL identity mapping and acceptance tests. That will give us a precise implementation target before touching the repository.

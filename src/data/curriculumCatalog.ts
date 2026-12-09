@@ -58,7 +58,7 @@ export const CURRICULUM_CATALOG: CurriculumUnit[] = [
     ],
     lessonContent: {
       overview: 'Build confidence turning familiar naming words and actions into complete everyday sentences.',
-      keyExamples: ['The dog runs.', 'Irene drinks water.', 'I like mangoes.'],
+      keyExamples: ['The dog runs.', 'Ada drinks water.', 'I like mangoes.'],
       guidedSteps: ['Name who or what the sentence is about', 'Choose what happens next', 'Read or tap the whole thought'],
     },
     assessmentCriteria: 'Learner independently forms or selects a grammatically complete 3-to-5 word sentence across two checks.',
@@ -787,7 +787,7 @@ export const CURRICULUM_CATALOG: CurriculumUnit[] = [
     ],
     lessonContent: {
       overview: 'Move from single French words into full self-introductions and likes/dislikes.',
-      keyExamples: ['Je m’appelle Epiphany.', 'J’aime les sciences.'],
+      keyExamples: ['Je m’appelle Ada.', 'J’aime les sciences.'],
       guidedSteps: ['Start with Je m’appelle + your name', 'Add what you like with J’aime', 'Check meaning in conversation'],
     },
     assessmentCriteria: 'Learner produces accurate French introduction phrases with correct meaning.',
@@ -861,7 +861,7 @@ export const CURRICULUM_CATALOG: CurriculumUnit[] = [
     ],
     lessonContent: {
       overview: 'Combine Me llamo and Me gusta into natural introductory Spanish conversation.',
-      keyExamples: ['Me llamo Assumpta.', 'Me gusta leer libros.'],
+      keyExamples: ['Me llamo Tunde.', 'Me gusta leer libros.'],
       guidedSteps: ['Introduce yourself with Me llamo', 'Share an interest with Me gusta', 'Answer a check question'],
     },
     assessmentCriteria: 'Learner produces accurate Spanish introduction sentences with clear comprehension.',

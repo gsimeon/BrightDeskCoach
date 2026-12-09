@@ -1,0 +1,597 @@
+BrightDeskCoach — Phase 0 implementation blueprint
+We’ll now turn the remediation specification into an implementation-ready technical baseline. This remains planning and specification only: I will not modify the GitHub repository.
+
+The blueprint will settle five things before coding begins:
+1. PostgreSQL schema and relationships.
+2. Alembic migration sequence.
+3. FastAPI endpoint contracts.
+4. Firebase Authentication to PostgreSQL identity mapping.
+5. Security, data-migration and acceptance tests.
+1. Architecture decisions to freeze
+Approved target architecture
+Baseline
+Frontend
+
+Next.js + TypeScript
+Backend
+
+FastAPI
+Database
+
+PostgreSQL
+Migrations
+
+Alembic
+ORM
+
+SQLAlchemy 2
+Authentication (initially)
+
+Firebase Auth
+Architecture style: Modular monolith. One FastAPI application, one PostgreSQL database, clearly separated modules. No microservices for this MVP.
+Additional decisions:
+- Firebase remains the parent identity provider during the first migration.
+- PostgreSQL becomes the only authoritative application database.
+- Firebase Firestore is a migration source, not a second live data store.
+- Gemini remains the first AI provider, behind a provider-independent interface.
+- The API is versioned under /api/v1.
+- All family-owned records are accessed through authenticated, family-scoped backend queries.
+2. PostgreSQL schema
+The design below is the initial relational model. It separates identity, family ownership, curriculum, teaching sessions and assessment evidence.
+Core entity relationship diagram
+#chatgpt-mermaid-_r_3cb_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(13, 13, 13);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_3cb_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_3cb_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_3cb_ .error-icon{fill:rgb(243, 243, 243);}#chatgpt-mermaid-_r_3cb_ .error-text{fill:rgb(13, 13, 13);stroke:rgb(13, 13, 13);}#chatgpt-mermaid-_r_3cb_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_3cb_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_3cb_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_3cb_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_3cb_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_3cb_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_3cb_ .marker{fill:rgb(143, 143, 143);stroke:rgb(143, 143, 143);}#chatgpt-mermaid-_r_3cb_ .marker.cross{stroke:rgb(143, 143, 143);}#chatgpt-mermaid-_r_3cb_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_3cb_ p{margin:0;}#chatgpt-mermaid-_r_3cb_ .entityBox{fill:rgb(222, 234, 251);stroke:rgb(83, 154, 248);}#chatgpt-mermaid-_r_3cb_ .relationshipLabelBox{fill:rgb(243, 243, 243);opacity:0.7;background-color:rgb(243, 243, 243);}#chatgpt-mermaid-_r_3cb_ .relationshipLabelBox rect{opacity:0.5;}#chatgpt-mermaid-_r_3cb_ .labelBkg{background-color:rgba(243, 243, 243, 0.5);}#chatgpt-mermaid-_r_3cb_ .edgeLabel{background-color:rgb(252, 252, 252);}#chatgpt-mermaid-_r_3cb_ .edgeLabel .label rect{fill:rgb(252, 252, 252);}#chatgpt-mermaid-_r_3cb_ .edgeLabel .label text{fill:rgb(13, 13, 13);}#chatgpt-mermaid-_r_3cb_ .edgeLabel .label{fill:rgb(83, 154, 248);font-size:14px;}#chatgpt-mermaid-_r_3cb_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(13, 13, 13);}#chatgpt-mermaid-_r_3cb_ .edge-pattern-dashed{stroke-dasharray:8,8;}#chatgpt-mermaid-_r_3cb_ .node rect,#chatgpt-mermaid-_r_3cb_ .node circle,#chatgpt-mermaid-_r_3cb_ .node ellipse,#chatgpt-mermaid-_r_3cb_ .node polygon{fill:rgb(222, 234, 251);stroke:rgb(83, 154, 248);stroke-width:1px;}#chatgpt-mermaid-_r_3cb_ .relationshipLine{stroke:rgb(143, 143, 143);stroke-width:1px;fill:none;}#chatgpt-mermaid-_r_3cb_ .marker{fill:none!important;stroke:rgb(143, 143, 143)!important;stroke-width:1;}#chatgpt-mermaid-_r_3cb_ [data-look=neo].labelBkg{background-color:rgba(243, 243, 243, 0.5);}#chatgpt-mermaid-_r_3cb_ .node .neo-node{stroke:rgb(83, 154, 248);}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_3cb_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_3cb_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_3cb_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node .neo-line path{stroke:rgb(83, 154, 248);filter:none;}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_3cb_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_3cb_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3cb_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_3cb_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3cb_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}PARENTSuuididPKvarcharfirebase_uidUKvarcharemailbooleanemail_verifiedtimestamptzcreated_atFAMILIESuuididPKuuidowner_parent_idFKvarchardisplay_nametimestamptzcreated_attimestamptzupdated_atLEARNERSuuididPKuuidfamily_idFKvarchardisplay_namedatedate_of_birthvarchareducation_levelvarcharclass_leveljsonblearning_preferencesbooleanactivetimestamptzcreated_atCONSENTSuuididPKuuidfamily_idFKvarcharpolicy_versionvarcharstatustimestamptzaccepted_atCOACHING_SESSIONSuuididPKuuidlearner_idFKuuidlesson_idFKvarcharstatustimestamptzstarted_attimestamptzcompleted_atCURRICULUM_VERSIONSuuididPKvarcharversionUKvarcharstatusvarcharsource_referencetimestamptzpublished_atCURRICULUM_UNITSuuididPKuuidcurriculum_version_idFKvarcharsubjectvarcharclass_levelvarchartermvarchartopicvarcharstatusLESSONSuuididPKuuidcurriculum_unit_idFKvarchartitletextcontentvarcharstatusLEARNING_OBJECTIVESuuididPKuuidlesson_idFKtextobjectivejsonbmastery_criteriaASSESSMENTSuuididPKuuidlesson_idFKvarcharassessment_typejsonbrubricASSESSMENT_ATTEMPTSuuididPKuuidassessment_idFKuuidlearner_idFKintegerscorevarcharoutcometimestamptzsubmitted_atASSESSMENT_RESPONSESuuididPKuuidattempt_idFKuuidquestion_idjsonbresponsejsonbevaluationMASTERY_RECORDSuuididPKuuidlearner_idFKuuidobjective_idFKvarcharstatusintegerevidence_counttimestamptzlast_assessed_atSESSION_EVENTSuuididPKuuidsession_idFKvarcharevent_typejsonbevent_datatimestamptzcreated_atAUDIT_EVENTSuuididPKuuidactor_parent_idFKvarcharactionvarchartarget_typeuuidtarget_idtimestamptzcreated_atownscontainsrecordsattendscontainscontainsdefinesincludesmakesreceivescontainsdevelopsmeasuresrecordsperforms
+Table specifications and constraints
+Table	Important constraints and indexes
+parents	Unique Firebase UID; normalised email; verified identity status
+families	One initial family per parent; owner foreign key
+learners	Family foreign key; index on (family_id, active)
+curriculum_versions	Unique version string; controlled publication states
+curriculum_units	Version, subject, class and topic indexes; valid term and class
+lessons	Unit foreign key; published lessons cannot be edited without versioning
+learning_objectives	Objective belongs to a lesson; criteria stored in validated structured form
+assessments	Assessment belongs to a lesson; rubric validated before publication
+coaching_sessions	Learner and lesson foreign keys; index on (learner_id, started_at)
+assessment_attempts	Score constrained to 0–100; outcome constrained to allowed values
+assessment_responses	Attempt foreign key; avoid storing unnecessary raw personal data
+mastery_records	Unique (learner_id, objective_id); evidence count non-negative
+session_events	Session foreign key; event types controlled by application
+consents	Versioned consent record; withdrawal must be recorded
+audit_events	Append-oriented audit history; no credentials or raw tokens
+Two important schema refinements
+- date_of_birth should be optional. The product should prefer a class/age band if exact birth date is not needed. Do not collect more child data than the learning service requires.
+- The assessment_responses.question_id should eventually reference a dedicated assessment_questions table. I recommend adding that table in the first full assessment migration rather than leaving question references as unvalidated UUIDs.
+3. Alembic migration sequence
+I recommend separating the database setup into small migrations. This makes rollback, review and troubleshooting easier.
+Migration	Tables / changes	Dependency
+0001_initial_identity	parents, families	None
+0002_learners	learners and family indexes	0001
+0003_curriculum_foundation	curriculum_versions, curriculum_units	0001
+0004_lessons_objectives	lessons, learning_objectives	0003
+0005_assessments	assessments, assessment_questions	0004
+0006_coaching_sessions	coaching_sessions, session_events	0002, 0004
+0007_assessment_evidence	assessment_attempts, assessment_responses	0002, 0005
+0008_mastery_progress	mastery_records	0002, 0004, 0007
+0009_consent_audit	consents, audit_events	0001
+0010_data_integrity	Additional indexes, constraints and uniqueness checks	Previous migrations
+The exact Alembic revision identifiers will be generated when implementation begins. The sequence above describes the intended logical order, not existing migration files.
+Migration rules
+1. Every schema change must have an Alembic revision.
+2. Migrations must be tested against a clean database and a database containing representative data.
+3. Destructive changes must be separated from additive changes.
+4. Production migrations must not silently delete or rewrite learner records.
+5. Database backup and rollback procedures must be documented before cutover.
+6. Do not run Base.metadata.create_all() as a production schema-management strategy.
+Initial PostgreSQL indexes
+At minimum:
+CREATE UNIQUE INDEX uq_parents_firebase_uid
+    ON parents (firebase_uid);
+
+CREATE INDEX ix_learners_family_active
+    ON learners (family_id, active);
+
+CREATE INDEX ix_sessions_learner_started
+    ON coaching_sessions (learner_id, started_at DESC);
+
+CREATE INDEX ix_curriculum_lookup
+    ON curriculum_units (
+        curriculum_version_id,
+        class_level,
+        subject
+    );
+
+CREATE UNIQUE INDEX uq_mastery_learner_objective
+    ON mastery_records (learner_id, objective_id);
+The actual Alembic migrations should create these indexes with SQLAlchemy/Alembic operations, rather than relying on manually executed SQL in production.
+4. Firebase identity mapping
+This is the most important identity decision in the first implementation.
+
+The current application uses Firebase Authentication for parent sign-in. We can retain that identity provider without retaining Firestore as the application database.
+PostgreSQLFastAPIFirebase AuthBrowserPostgreSQLFastAPIFirebase AuthBrowser#chatgpt-mermaid-_r_3ch_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(13, 13, 13);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_3ch_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_3ch_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_3ch_ .error-icon{fill:rgb(243, 243, 243);}#chatgpt-mermaid-_r_3ch_ .error-text{fill:rgb(13, 13, 13);stroke:rgb(13, 13, 13);}#chatgpt-mermaid-_r_3ch_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_3ch_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_3ch_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_3ch_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_3ch_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_3ch_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_3ch_ .marker{fill:rgb(143, 143, 143);stroke:rgb(143, 143, 143);}#chatgpt-mermaid-_r_3ch_ .marker.cross{stroke:rgb(143, 143, 143);}#chatgpt-mermaid-_r_3ch_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_3ch_ p{margin:0;}#chatgpt-mermaid-_r_3ch_ .actor{stroke:rgb(83, 154, 248);fill:rgb(222, 234, 251);stroke-width:1;}#chatgpt-mermaid-_r_3ch_ rect.actor.outer-path[data-look="neo"]{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ rect.note[data-look="neo"]{stroke:rgb(107, 198, 127);fill:rgb(243, 243, 243);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ text.actor>tspan{fill:rgb(13, 13, 13);stroke:none;}#chatgpt-mermaid-_r_3ch_ .actor-line{stroke:rgb(143, 143, 143);}#chatgpt-mermaid-_r_3ch_ .innerArc{stroke-width:1.5;stroke-dasharray:none;}#chatgpt-mermaid-_r_3ch_ .messageLine0{stroke-width:1.5;stroke-dasharray:none;stroke:rgb(97, 97, 97);}#chatgpt-mermaid-_r_3ch_ .messageLine1{stroke-width:1.5;stroke-dasharray:2,2;stroke:rgb(97, 97, 97);}#chatgpt-mermaid-_r_3ch_ [id$="-arrowhead"] path{fill:rgb(97, 97, 97);stroke:rgb(97, 97, 97);}#chatgpt-mermaid-_r_3ch_ .sequenceNumber{fill:rgb(252, 252, 252);}#chatgpt-mermaid-_r_3ch_ [id$="-sequencenumber"]{fill:rgb(97, 97, 97);}#chatgpt-mermaid-_r_3ch_ [id$="-crosshead"] path{fill:rgb(97, 97, 97);stroke:rgb(97, 97, 97);}#chatgpt-mermaid-_r_3ch_ .messageText{fill:rgb(13, 13, 13);stroke:none;}#chatgpt-mermaid-_r_3ch_ .labelBox{stroke:rgba(0, 0, 0, 0.1);fill:rgb(252, 252, 252);filter:none;}#chatgpt-mermaid-_r_3ch_ .labelText,#chatgpt-mermaid-_r_3ch_ .labelText>tspan{fill:rgb(13, 13, 13);stroke:none;}#chatgpt-mermaid-_r_3ch_ .loopText,#chatgpt-mermaid-_r_3ch_ .loopText>tspan{fill:rgb(13, 13, 13);stroke:none;}#chatgpt-mermaid-_r_3ch_ .sectionTitle,#chatgpt-mermaid-_r_3ch_ .sectionTitle>tspan{fill:rgb(13, 13, 13);stroke:none;}#chatgpt-mermaid-_r_3ch_ .loopLine{stroke-width:2px;stroke-dasharray:2,2;stroke:rgba(0, 0, 0, 0.1);fill:rgba(0, 0, 0, 0.1);}#chatgpt-mermaid-_r_3ch_ .note{stroke:rgb(107, 198, 127);fill:rgb(243, 243, 243);}#chatgpt-mermaid-_r_3ch_ .noteText,#chatgpt-mermaid-_r_3ch_ .noteText>tspan{fill:rgb(13, 13, 13);stroke:none;font-weight:normal;}#chatgpt-mermaid-_r_3ch_ .activation0{fill:rgb(243, 243, 243);stroke:hsl(0, 0%, 85.2941176471%);}#chatgpt-mermaid-_r_3ch_ .activation1{fill:rgb(243, 243, 243);stroke:hsl(0, 0%, 85.2941176471%);}#chatgpt-mermaid-_r_3ch_ .activation2{fill:rgb(243, 243, 243);stroke:hsl(0, 0%, 85.2941176471%);}#chatgpt-mermaid-_r_3ch_ .actorPopupMenu{position:absolute;}#chatgpt-mermaid-_r_3ch_ .actorPopupMenuPanel{position:absolute;fill:rgb(222, 234, 251);box-shadow:0px 8px 16px 0px rgba(0,0,0,0.2);filter:drop-shadow(3px 5px 2px rgb(0 0 0 / 0.4));}#chatgpt-mermaid-_r_3ch_ .actor-man circle,#chatgpt-mermaid-_r_3ch_ line{fill:rgb(222, 234, 251);stroke-width:2px;}#chatgpt-mermaid-_r_3ch_ g rect.rect{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));stroke:rgb(83, 154, 248);}#chatgpt-mermaid-_r_3ch_ .node .neo-node{stroke:rgb(83, 154, 248);}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_3ch_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_3ch_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_3ch_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node .neo-line path{stroke:rgb(83, 154, 248);filter:none;}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_3ch_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_3ch_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_3ch_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_3ch_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}alt[Parent exists][First login]Parent signs inFirebase ID tokenRequest + Bearer tokenVerify token signature, issuer, audience, expiryRequire verified emailFind parent by Firebase UIDParent and familyCreate parent and family transactionNew parent and familyExecute family-scoped operationAuthorised resultJSON response
+Identity mapping rules
+Firebase claim / value	PostgreSQL destination	Rule
+uid	parents.firebase_uid	Unique and immutable external identity
+email	parents.email	Normalise before storage
+email_verified	parents.email_verified	Must be true for parent-only operations
+sub	Same identity as UID	Use verified token identity, not client-submitted IDs
+iss, aud, exp	Verified by Firebase Admin SDK	Reject invalid issuer, project audience or expired token
+The backend should use Firebase Admin SDK token verification. It should not implement its own JWT signature validation or accept a UID from the request body as proof of identity. Firebase's server-side guidance explains ID-token verification and the trusted UID returned by the decoded token. OWASP Cheat Sheet Series
+
+First-login behaviour
+When a verified parent signs in for the first time:
+1. Verify the Firebase ID token.
+2. Look up the parent by Firebase UID.
+3. If absent, create a parent record.
+4. Create the initial family record in the same database transaction.
+5. Return the parent and family summary.
+If the parent already exists, return the existing family. Do not silently create another family on every login.
+
+Migration consideration: before enabling first-login auto-creation, import existing Firebase parent UIDs and family mappings. Otherwise, a returning parent could accidentally be assigned a new family while their existing records remain under a different mapping.
+Ownership enforcement
+Every learner, session, assessment and progress query must be scoped through the authenticated parent’s family.
+
+For example, the backend must not do this:
+learner = db.get(Learner, learner_id)
+and then assume the learner belongs to the current parent.
+
+It should do something equivalent to:
+learner = db.scalar(    select(Learner).where(        Learner.id == learner_id,        Learner.family_id == current_family.id,        Learner.active.is_(True),    ))if learner is None:    raise HTTPException(status_code=404, detail="Learner not found")
+Returning 404 for a record outside the parent's scope avoids revealing whether another family's learner ID exists.
+
+For the MVP, a family has one owner parent. If shared parenting or multiple parent accounts become a requirement, introduce a family_memberships table with roles rather than adding ad hoc secondary-owner fields.
+5. FastAPI endpoint contracts
+The following is the first API contract baseline. Request and response examples are illustrative; exact validation constraints should be formalised in Pydantic schemas.
+
+All endpoints except health checks require a valid parent bearer token.
+Authentication
+Method	Endpoint	Purpose
+GET	/api/v1/auth/me	Return authenticated parent and family summary
+Example response:
+{
+  "parent": {
+    "id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a100",
+    "email": "parent@example.com"
+  },
+  "family": {
+    "id": "f26a3d7a-5ed4-4b92-a8a7-c2e3d3e0a200",
+    "display_name": "My Family"
+  }
+}
+Family and learner management
+Method	Endpoint	Purpose
+GET	/api/v1/families/me	Retrieve family profile
+PATCH	/api/v1/families/me	Update family display settings
+GET	/api/v1/learners	List family learners
+POST	/api/v1/learners	Create learner
+GET	/api/v1/learners/{learner_id}	Retrieve learner
+PATCH	/api/v1/learners/{learner_id}	Update learner
+DELETE	/api/v1/learners/{learner_id}	Deactivate or initiate deletion
+Example learner creation request:
+{
+  "display_name": "Ada",
+  "education_level": "primary",
+  "class_level": "Primary 3",
+  "learning_preferences": {
+    "speech_mode": "patient_turn",
+    "reading_speed": "steady",
+    "visual_support": "balanced",
+    "preferred_interaction": "voice_or_text"
+  }
+}
+The backend supplies the learner ID, family ID, creation timestamp and initial progress state. The browser must not supply those trusted fields.
+Curriculum and lesson discovery
+Method	Endpoint	Purpose
+GET	/api/v1/curriculum/levels	Available education levels and classes
+GET	/api/v1/curriculum/subjects	Subjects for a class and curriculum version
+GET	/api/v1/curriculum/units	Filter units by class, subject and term
+GET	/api/v1/curriculum/units/{unit_id}	Unit detail and objectives
+GET	/api/v1/lessons/{lesson_id}	Lesson content
+GET	/api/v1/lessons/recommended?learner_id=...	Recommended lessons based on progress
+Example curriculum filter:
+GET /api/v1/curriculum/units?class_level=Primary%203&subject=Mathematics&term=first
+Only published curriculum content should be returned to learners. Draft or under-review content belongs to an authorised editorial workflow, which can be added later.
+Coaching and tutoring
+Method	Endpoint	Purpose
+POST	/api/v1/coaching/sessions	Start a coaching session
+POST	/api/v1/coaching/sessions/{session_id}/turns	Submit learner input and receive tutor response
+POST	/api/v1/coaching/sessions/{session_id}/complete	Complete a session
+GET	/api/v1/coaching/sessions/{session_id}	Retrieve session summary
+Start-session request:
+{
+  "learner_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a300",
+  "lesson_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a400"
+}
+Tutor turn request:
+{
+  "input": {
+    "type": "text",
+    "text": "I think the answer is 12"
+  }
+}
+Tutor turn response:
+{
+  "session_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a500",
+  "reply": {
+    "text": "Let's check your thinking together.",
+    "feedback_tone": "guide"
+  },
+  "activity": {
+    "title": "Try the next step",
+    "prompt": "Can you show how you worked it out?",
+    "choices": []
+  },
+  "assessment": {
+    "assessed": false,
+    "objective_met": false,
+    "status": "not_assessed"
+  },
+  "encouragement": {
+    "earned_star": true
+  }
+}
+The example deliberately shows a participation star without a mastery award. The backend decides whether an answer is being assessed, and only an assessment result with sufficient evidence can update mastery.
+Assessment and progress
+Method	Endpoint	Purpose
+POST	/api/v1/assessments/{assessment_id}/attempts	Submit an assessment
+GET	/api/v1/assessments/attempts/{attempt_id}	Retrieve marked result
+GET	/api/v1/learners/{learner_id}/progress	Retrieve progress summary
+GET	/api/v1/learners/{learner_id}/mastery	Retrieve objective-level mastery
+Assessment request:
+{
+  "responses": [
+    {
+      "question_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a600",
+      "answer": "12"
+    }
+  ]
+}
+Assessment result:
+{
+  "attempt_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a700",
+  "score": 100,
+  "outcome": "passed",
+  "objective_results": [
+    {
+      "objective_id": "7a8a3d7a-5ed4-4b92-a8a7-c2e3d3e0a800",
+      "status": "proficient",
+      "evidence_note": "Correctly solved the assessed problem."
+    }
+  ]
+}
+A single correct answer should not automatically imply durable mastery. The mastery service should consider the objective's rubric, number and quality of evidence points, and whether the learner can demonstrate understanding again when appropriate.
+Parent, consent and data operations
+Method	Endpoint	Purpose
+GET	/api/v1/parent/consent	Retrieve current consent status
+POST	/api/v1/parent/consent	Record consent or updated policy acceptance
+POST	/api/v1/parent/consent/withdraw	Withdraw consent
+POST	/api/v1/parent/data-export	Request data export
+POST	/api/v1/parent/deletion-request	Request account/family data deletion
+GET	/api/v1/parent/settings	Retrieve parent settings
+PATCH	/api/v1/parent/settings	Update parent settings
+Data export and deletion should be asynchronous jobs for larger datasets. The API should return a request ID and status rather than holding a browser connection open during the entire process.
+API-wide conventions
+- Use UUIDs for resource IDs.
+- Use ISO 8601 UTC timestamps.
+- Validate request bodies using Pydantic.
+- Limit pagination and maximum request sizes.
+- Use consistent error codes and response structures.
+- Use idempotency keys for operations that may be retried, particularly session creation and data export requests.
+- Apply per-parent rate limits and quotas.
+- Never return raw database exceptions, provider credentials or internal stack traces.
+6. Authentication and authorisation implementation rules
+The initial FastAPI security module should expose reusable dependencies:
+get_current_parent()get_current_family()require_active_consent()get_owned_learner(learner_id)get_owned_session(session_id)
+Their responsibilities:
+Dependency	Responsibility
+get_current_parent()	Verify bearer token and resolve parent record
+get_current_family()	Retrieve the authenticated parent's family
+require_active_consent()	Confirm the required consent is active
+get_owned_learner()	Retrieve learner within the current family
+get_owned_session()	Retrieve session through an owned learner
+The API should reject:
+- Missing bearer token.
+- Invalid, expired or revoked token.
+- Wrong Firebase project audience.
+- Unverified parent identity where verification is required.
+- Parent without an active family.
+- Cross-family learner or session access.
+- Operations blocked by withdrawn consent.
+Important: Firebase Authentication verifies who the parent is. PostgreSQL and FastAPI authorisation determine what that parent is allowed to access. These are separate responsibilities.
+
+For the first implementation, I would not add PostgreSQL row-level security immediately. Correct family-scoped queries, centralised dependencies and comprehensive isolation tests are the first requirement. RLS can be evaluated as an additional defence once the connection and transaction model is settled.
+7. Firestore migration mapping
+The migration should preserve existing useful records but should not blindly copy every field into PostgreSQL.
+Existing Firestore source	PostgreSQL destination	Transformation
+families/{uid}	parents, families	Map UID to parent; preserve family settings
+families/{uid}/children/{id}	learners	Preserve learner ID as source reference; normalise class and preferences
+families/{uid}/sessions/{id}	coaching_sessions, session_events	Map learner/session relationships; normalise status and timestamps
+Session messages/history	session_events or a dedicated message table	Retain only data required for continuity and progress
+Existing star counts	Learner progress or achievement records	Preserve as historical encouragement, not mastery evidence
+Existing progress summaries	Rebuild from available evidence	Do not invent assessment evidence from aggregate counters
+I recommend adding these migration fields to the relevant tables:
+- source_system — for example, firestore.
+- source_record_id — original document ID.
+- migrated_at — import timestamp.
+For migrated records, a unique constraint on (source_system, source_record_id) can prevent duplicate imports.
+Data that should not be migrated blindly
+- Default demo learner profiles should not become real family members.
+- Sensitive medical or personal notes should not be carried forward without a clear educational need and appropriate parent consent.
+- Client-generated mastery claims should be retained only as historical, unverified data if needed—not converted into verified mastery.
+- Expired sessions and raw audio should be subject to a documented retention decision.
+Migration validation report
+The migration script should produce a report with at least:
+Validation	Required result
+Parent records	Source and destination counts reconciled
+Family records	Every migrated family has a valid owner
+Learner records	Every learner maps to one valid family
+Session records	Every session maps to a valid learner
+Timestamps	Valid and consistently interpreted
+Duplicate source IDs	Zero unresolved duplicates
+Orphan records	Zero unexplained orphan records
+Sensitive data	Reviewed and handled under retention policy
+Progress	Historical counters distinguished from verified evidence
+No production cutover should proceed with unexplained mismatches.
+8. Initial test specification
+These tests should be written before the backend is considered ready for frontend integration.
+Test ID	Scenario	Expected result
+AUTH-001	No bearer token	HTTP 401
+AUTH-002	Invalid Firebase token	HTTP 401
+AUTH-003	Expired token	HTTP 401
+AUTH-004	Wrong Firebase project	HTTP 401
+AUTH-005	Unverified parent	Rejected from protected parent operations
+FAM-001	First verified login	Parent and family created once
+FAM-002	Existing parent login	Existing family returned
+FAM-003	Repeated first-login request	No duplicate family
+LRN-001	Create learner	Learner attached to authenticated family
+LRN-002	Read another family's learner	HTTP 404
+LRN-003	Update another family's learner	HTTP 404
+LRN-004	Client submits another family ID	Ignored or rejected
+CUR-001	Read published curriculum	Correct published content returned
+CUR-002	Read draft curriculum as learner	Not exposed
+COACH-001	Start session with owned learner	Session created
+COACH-002	Start session with another family's learner	Rejected
+COACH-003	Submit oversized text/audio	Rejected before provider call
+ASMT-001	Submit valid assessment	Attempt and evidence stored
+ASMT-002	Submit malformed assessment response	Validation error
+ASMT-003	Participation without assessment	No mastery update
+ASMT-004	Assessment meets objective criteria	Appropriate objective result stored
+CONS-001	No required consent	Coaching blocked
+CONS-002	Consent withdrawn	New processing blocked
+DATA-001	Export request	Export job created for current family only
+DATA-002	Deletion request	Deletion workflow initiated and audited
+QUOTA-001	Exceed daily parent quota	HTTP 429 with retry guidance
+DB-001	Re-run migration/import	No duplicate imported records
+Test environment
+Use a dedicated PostgreSQL test database, isolated from development and production. Mock Gemini and speech-provider calls for ordinary automated tests. Test Firebase token verification through a controlled test strategy; do not put production credentials or real family data into test fixtures.
+9. Exact Phase 0 and Phase 1 file creation order
+This is the implementation order I would follow once repository changes are authorised.
+
+backend/
+├── pyproject.toml
+├── alembic.ini
+├── app/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── router.py
+│   │   └── routes/
+│   │       ├── __init__.py
+│   │       ├── auth.py
+│   │       ├── families.py
+│   │       ├── learners.py
+│   │       └── health.py
+│   ├── core/
+│   │   ├── __init__.py
+│   │   ├── config.py
+│   │   ├── security.py
+│   │   ├── errors.py
+│   │   └── logging.py
+│   ├── db/
+│   │   ├── __init__.py
+│   │   ├── base.py
+│   │   ├── session.py
+│   │   └── dependencies.py
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── parent.py
+│   │   ├── family.py
+│   │   └── learner.py
+│   ├── schemas/
+│   │   ├── __init__.py
+│   │   ├── auth.py
+│   │   ├── family.py
+│   │   └── learner.py
+│   ├── repositories/
+│   │   ├── __init__.py
+│   │   ├── parent_repository.py
+│   │   ├── family_repository.py
+│   │   └── learner_repository.py
+│   └── services/
+│       ├── __init__.py
+│       ├── identity_service.py
+│       ├── family_service.py
+│       └── learner_service.py
+├── alembic/
+│   ├── env.py
+│   ├── script.py.mako
+│   └── versions/
+└── tests/
+    ├── conftest.py
+    ├── test_health.py
+    ├── test_auth.py
+    ├── test_families.py
+    └── test_family_isolation.py
+
+Why this order? It delivers a working, testable foundation before introducing curriculum, AI and voice complexity. We can verify the security and data model early, while preserving the existing frontend.
+10. Decisions to preserve for later phases
+I recommend locking these decisions into docs/architecture-decisions.md:
+Decision	Recommendation
+Backend	FastAPI
+Database	PostgreSQL
+ORM	SQLAlchemy 2
+Migration tool	Alembic
+Parent authentication	Retain Firebase Authentication initially
+Application data	PostgreSQL only
+API version	/api/v1
+Architecture	Modular monolith
+AI provider	Gemini initially, through an adapter
+Curriculum authority	Backend, versioned and educator-reviewed
+Learner progress	Evidence-based assessment
+Frontend	Next.js + TypeScript PWA
+Demo profiles	Explicit demo mode only
+One additional product decision: I recommend designing the family data model for one parent owner initially, but not making the database incapable of supporting additional authorised caregivers later. A future family_memberships table can introduce parent, guardian and educator roles without redesigning learner ownership.
+11. Phase 0 completion checklist
+Architecture sign-off
+
+6/6 approved
+[x] Approve the PostgreSQL entity model and ownership relationships
+[x] Approve the Firebase UID-to-parent mapping
+[x] Approve the API request and response contracts
+[x] Approve the Firestore migration and reconciliation rules
+[x] Approve child-data minimisation and consent requirements
+[x] Approve the Phase 1 backend file structure
+Submit sign-off decisions
+My engineering recommendation: do not begin by rewriting CoachingStudio.tsx or migrating the entire frontend. First establish the FastAPI/PostgreSQL foundation and prove family isolation. Then migrate curriculum and tutoring services, followed by the frontend integration.
+
+The blueprint is now ready for technical sign-off. The repository has not been modified, and no implementation or tests have been claimed.
+For BrightDeskCoach, my Phase 0 architecture sign-off decisions are: Approve the PostgreSQL entity model and ownership relationships; Approve the Firebase UID-to-parent mapping; Approve the API request and response contracts; Approve the Firestore migration and reconciliation rules; Approve child-data minimisation and consent requirements; Approve the Phase 1 backend file structure. Please incorporate these approvals and identify any remaining blockers before implementation.
+BrightDeskCoach — Phase 0 architecture sign-off recorded
+6 of 6 approved
+Phase 0 architecture decisions
+All six of your decisions are now treated as approved architectural baselines for BrightDeskCoach, the renamed BrightSteps project.
+1. Approved decisions
+Area	Approved baseline	Implementation consequence
+PostgreSQL data model	Approved	Use the agreed entities and ownership relationships.
+Identity mapping	Approved	Firebase UID maps to a parent record in PostgreSQL.
+API contracts	Approved	Build versioned FastAPI endpoints under /api/v1.
+Data migration	Approved	Use controlled Firestore export, import, reconciliation and rollback procedures.
+Child-data protection	Approved	Minimise personal data, implement consent controls and enforce access boundaries.
+Backend structure	Approved	Use the agreed modular FastAPI project structure.
+These decisions are now the reference point for implementation. We should not reopen them without discovering a concrete technical or security reason.
+2. Architecture baseline going into Phase 1
+BrightDeskCoach frontend
+
+Existing React/TypeScript experience retained during backend development
+REST API · /api/v1
+FastAPI modular monolith
+
+Authentication · Families · Learners · Curriculum · Coaching · Assessments · Progress
+PostgreSQL + SQLAlchemy 2 + Alembic
+
+Persistent data, migrations, ownership constraints and audit records
+Firebase Authentication retained initially
+Firebase verifies identity; PostgreSQL becomes the application data store. Firestore remains a migration source rather than the active application database.
+Provider-independent AI layer
+Gemini can remain the initial provider behind an adapter, without coupling the business logic to one AI vendor.
+One important implementation choice: the current Vite/React frontend should remain operational while the backend is built. We should not combine the backend implementation with an unnecessary frontend rewrite.
+3. Remaining blockers before implementation
+My assessment is that there are no outstanding Phase 0 architecture approvals. However, there are several implementation-readiness items to resolve or verify.
+
+Must resolve or verify
+ A. Firebase project identity
+
+The earlier repository inspection found that firebase-applet-config.json referenced fieldops-ai-e4d50, which appears to be associated with another project.
+
+Before connecting FastAPI to Firebase authentication, we must establish:
+- Whether this is intentional or an accidental configuration.
+- Which Firebase project is the correct BrightDeskCoach development project.
+- That the backend verifies tokens against the correct Firebase project ID and audience.
+- That development and production credentials are kept separate.
+We should not assume the existing configuration is correct.
+
+Required before data migration
+ B. Firestore data inventory and backup
+
+The migration strategy is approved, but the actual migration dataset still needs verification.
+
+We need to establish:
+- Which Firestore collections contain genuine family, learner and session records.
+- Which records are test data, demonstration profiles or unused records.
+- How existing session messages and progress records map into PostgreSQL.
+- How duplicates, missing references and invalid records will be handled.
+- That a recoverable backup exists before migration.
+This does not prevent building the FastAPI foundation. It does prevent a safe production data migration until completed.
+
+Required before production release
+ C. Child-data and consent implementation details
+
+The privacy principles are approved, but implementation needs explicit operational rules.
+
+We should define:
+- What parent consent covers, including AI-assisted tutoring and voice processing.
+- What information is retained from tutoring sessions.
+- Whether audio is processed transiently or stored, and under what conditions.
+- How consent withdrawal, data export and deletion requests are handled.
+- How retention periods and audit records are managed.
+For the initial implementation, avoid collecting unnecessary date-of-birth, medical or other sensitive learner information. Educational accommodations should be recorded only when provided and authorised by the parent.
+
+D. PostgreSQL development environment
+
+We need a working development database and a secure configuration approach.
+
+The implementation should establish:
+- A PostgreSQL development instance.
+- A database connection supplied through environment variables.
+- Separate development and production credentials.
+- Alembic migration execution.
+- A documented backup and restore procedure.
+We can create the backend structure and configuration templates before choosing a production hosting provider.
+
+E. Curriculum provenance and completeness
+
+The repository contains structured curriculum content, but its presence does not establish that every class, subject, unit and learning objective is complete or verified against the NERDC curriculum.
+
+Before presenting the curriculum as fully NERDC-aligned, we need to verify its sources, coverage, version and review status.
+
+This is not a blocker for the initial database foundation. The schema should support curriculum versions, provenance, review status and publication status from the beginning.
+4. Decisions that can safely wait
+These should not delay Phase 1:
+Decision	Recommended timing
+Production hosting provider	Before deployment
+Next.js frontend migration	After backend API stabilisation
+Multiple parent/guardian memberships	Later, unless required by the first pilot
+Redis or distributed rate limiting	Before multi-instance production
+Additional AI providers	When a second provider is genuinely needed
+Full curriculum validation	Before declaring curriculum coverage complete
+For the initial version, one parent owning a family is a reasonable starting point, provided the data model can accommodate future family memberships.
+5. Phase 1 implementation gate
+Here is the practical checklist I recommend using before we begin writing the backend.
+Implementation readiness tracker
+0/8 complete
+[ ] Confirm the Firebase project and authentication configuration
+Critical
+[ ] Confirm the current repository branch and inspect the latest file structure
+Critical
+[ ] Prepare the PostgreSQL development environment and environment-variable templates
+Critical
+[ ] Create the FastAPI foundation and Alembic configuration
+Phase 1
+[ ] Implement parent identity, family ownership and learner access controls
+Phase 1
+[ ] Add automated authentication and family-isolation tests
+Phase 1
+[ ] Inventory and back up Firestore data
+Migration gate
+[ ] Verify curriculum provenance and coverage
+Curriculum gate
+ Copy checklist
+6. My recommendation
+I recommend proceeding with Phase 1: FastAPI and PostgreSQL foundation, rather than delaying all development until the curriculum and migration work is complete.
+
+The implementation order should be:
+1. Inspect the latest repository state and establish the backend location.
+2. Create the FastAPI application, configuration, logging and error-handling foundation.
+3. Configure PostgreSQL, SQLAlchemy 2 and Alembic.
+4. Implement Firebase token verification.
+5. Implement parent and family records.
+6. Implement learner ownership and access-control dependencies.
+7. Write automated tests proving that one family cannot access another family's learners.
+8. Produce a working local development and migration guide.
+The first meaningful milestone is not simply that FastAPI starts. It is that a verified parent can access their own family and learners, while requests attempting to access another family's records are rejected.
+
+One important boundary: your approvals authorise the architecture and preparation of implementation. They do not, by themselves, authorise me to modify the GitHub repository. I have not changed any repository files or run tests.
+
+The next step is to inspect the latest BrightDeskCoach repository state and then prepare the exact Phase 1 implementation changes against its current structure, preserving the existing frontend and voice functionality.
+
+Context window full
+Start a new chat with an automatic summary of this conversation, or upgrade to continue here with more context available in every chat.

@@ -67,15 +67,27 @@ test('validateHistory keeps at most last 6 sanitized entries', () => {
   assert.equal(result[0].text, 'Turn 4');
 });
 
-test('validateCurriculumUnitContext sanitizes objectives and normalizes band', () => {
-  const unit = validateCurriculumUnitContext({
-    id: 'jss-alg-1',
+test('validateCurriculumUnitContext enforces catalog authority and sanitizes custom units', () => {
+  const catalogUnit = validateCurriculumUnitContext({
+    id: 'adp-words-1',
+    levelBand: 'sss',
+    levelLabel: 'Spoofed Level',
+    objectives: ['Spoofed fake objective <script>'],
+    assessmentCriteria: 'Spoofed instant pass',
+  });
+  assert.ok(catalogUnit);
+  assert.equal(catalogUnit.levelBand, 'adaptive');
+  assert.ok(catalogUnit.objectives[0].includes('naming word'));
+  assert.equal(catalogUnit.objectives.some((o) => o.includes('Spoofed')), false);
+
+  const customUnit = validateCurriculumUnitContext({
+    id: 'custom-topic-1',
     levelBand: 'jss',
     levelLabel: 'JSS 1-3',
     objectives: ['Solve <b>linear</b> equations'],
     assessmentCriteria: '2 accurate checks',
   });
-  assert.ok(unit);
-  assert.equal(unit.levelBand, 'jss');
-  assert.equal(unit.objectives[0].includes('<'), false);
+  assert.ok(customUnit);
+  assert.equal(customUnit.levelBand, 'jss');
+  assert.equal(customUnit.objectives[0].includes('<'), false);
 });

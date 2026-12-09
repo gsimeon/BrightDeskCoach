@@ -370,6 +370,7 @@ export function CoachingStudio({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
+          childId: child.id,
           text,
           readingSpeed: child.readingSpeed,
         }),

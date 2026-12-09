@@ -4,7 +4,9 @@ import {
   acquireLiveSlot,
   AuthenticatedParent,
   checkRateLimit,
+  FamilyAccessVerifier,
   releaseLiveSlot,
+  verifyFamilyAndChildAccess,
   verifyFirebaseIdToken,
 } from '../auth';
 import { LiveVoiceSessionHandle, TutorProviderBundle } from '../providers/types';
@@ -21,11 +23,16 @@ import {
 export interface AttachLiveBridgeOptions {
   providers: TutorProviderBundle;
   verifyToken?: (idToken: string) => Promise<AuthenticatedParent>;
+  verifyFamilyAccess?: FamilyAccessVerifier;
 }
 
 export function attachLiveVoiceWebSocket(
   server: http.Server,
-  { providers, verifyToken = verifyFirebaseIdToken }: AttachLiveBridgeOptions
+  {
+    providers,
+    verifyToken = verifyFirebaseIdToken,
+    verifyFamilyAccess = verifyFamilyAndChildAccess,
+  }: AttachLiveBridgeOptions
 ): WebSocketServer {
   const wss = new WebSocketServer({
     noServer: true,
@@ -128,6 +135,38 @@ export function attachLiveVoiceWebSocket(
             return;
           }
 
+          const cleanChild = validateAndSanitizeChild(msg.child, verified.uid);
+          const cleanSubject = sanitizePlainText(msg.subject, 60);
+          const cleanTopic = sanitizePlainText(msg.topic, 120);
+          const cleanLang = validateCoachingLanguage(msg.coachingLanguage);
+          const cleanUnit = validateCurriculumUnitContext(msg.curriculumUnit);
+          const isMasteryCheck = Boolean(msg.isMasteryCheck);
+
+          if (!cleanChild || !cleanSubject || !cleanTopic) {
+            clientWs.send(
+              JSON.stringify({ type: 'error', message: 'Missing or invalid session metadata.' })
+            );
+            clientWs.close(4400, 'Invalid metadata');
+            return;
+          }
+
+          const access = await verifyFamilyAccess({
+            uid: verified.uid,
+            idToken: verified.idToken ?? msg.idToken,
+            childId: cleanChild.id,
+          });
+          if (!access.allowed) {
+            clientWs.send(
+              JSON.stringify({
+                type: 'error',
+                message:
+                  access.reason ?? 'Parental consent and learner verification required.',
+              })
+            );
+            clientWs.close(access.statusCode === 404 ? 4404 : 4403, 'Family access denied');
+            return;
+          }
+
           const dailyQuota = checkAndRecordDailyUsage(verified.uid, 'live_session');
           if (!dailyQuota.allowed) {
             clientWs.send(
@@ -154,21 +193,6 @@ export function attachLiveVoiceWebSocket(
           clearTimeout(authTimer);
           authenticatedParent = verified;
           slotAcquired = true;
-
-          const cleanChild = validateAndSanitizeChild(msg.child, verified.uid);
-          const cleanSubject = sanitizePlainText(msg.subject, 60);
-          const cleanTopic = sanitizePlainText(msg.topic, 120);
-          const cleanLang = validateCoachingLanguage(msg.coachingLanguage);
-          const cleanUnit = validateCurriculumUnitContext(msg.curriculumUnit);
-          const isMasteryCheck = Boolean(msg.isMasteryCheck);
-
-          if (!cleanChild || !cleanSubject || !cleanTopic) {
-            clientWs.send(
-              JSON.stringify({ type: 'error', message: 'Missing or invalid session metadata.' })
-            );
-            clientWs.close(4400, 'Invalid metadata');
-            return;
-          }
 
           liveSession = await providers.live.connectLiveSession({
             child: cleanChild,

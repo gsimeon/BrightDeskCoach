@@ -1,31 +1,31 @@
 # BrightDesk Coach — File-by-File Remediation Specification
 
-This specification documents the engineering remediation applied across the BrightDesk Coach repository (`React 19 + Vite + Express + TypeScript + Firebase + Google GenAI`) to resolve authentication, child privacy, curriculum rigor, provider decoupling, offline PWA support, and delivery gaps.
+This specification documents the engineering remediation applied across the BrightDesk Coach repository (`React 19 + Vite + Express + TypeScript + Firebase + Google GenAI`) to resolve authentication, child privacy, curriculum rigor, provider decoupling, offline PWA support, and delivery gaps. See `docs/architecture-decisions.md` for the approved 7-phase architecture baseline and Firebase transition safeguard.
 
 ---
 
 ## 1. Backend Security, AI Abstraction & Quota Protection
 
 ### `server/auth.ts`
-- **Responsibility**: Firebase Admin initialization (`firebase-applet-config.json`), Bearer ID token verification, sliding-window per-UID rate limiting, and concurrent live WebSocket slot tracking.
-- **Disposition**: Added.
-- **Changes**: Implemented `verifyFirebaseIdToken`, `requireAuthenticatedParent`, `checkRateLimit`, `acquireLiveSlot`, and `releaseLiveSlot`.
-- **Dependencies**: `firebase-admin`, `firebase-applet-config.json`.
-- **Acceptance Criteria & Tests**: Unauthenticated requests to protected routes return `401` (`tests/routes.test.ts`).
+- **Responsibility**: Firebase config resolution (`FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` env overrides with fallback to `firebase-applet-config.json`), Bearer ID token verification, Firestore REST-backed parental consent and child ownership verification (`verifyFamilyAndChildAccess` using the caller's verified `Authorization: Bearer <idToken>` so `firestore.rules` is enforced server-side without Admin SDK IAM dependency), sliding-window per-UID rate limiting, and concurrent live WebSocket slot tracking.
+- **Disposition**: Updated.
+- **Changes**: Implemented `loadFirebaseConfig`, `verifyFirebaseIdToken`, `verifyFamilyAndChildAccess`, `requireAuthenticatedParent`, `checkRateLimit`, `acquireLiveSlot`, and `releaseLiveSlot`.
+- **Dependencies**: `firebase-admin`, `firebase-applet-config.json`, Firestore REST API v1.
+- **Acceptance Criteria & Tests**: Unauthenticated requests return `401` (`tests/routes.test.ts`); missing consent or unowned child profiles return `403`/`404` (`tests/familyAccess.test.ts`, `tests/routes.test.ts`, `tests/wsAuth.test.ts`).
 
 ### `server/usageMonitor.ts`
 - **Responsibility**: Daily per-parent AI request quota tracking and cost protection across text turns, speech synthesis streams, audio transcription, and live sessions.
 - **Disposition**: Added.
 - **Changes**: Added `checkAndRecordDailyUsage`, `getDailyUsageSnapshot`, and `resetUsageBucketsForTest` bounded by `DAILY_TUTOR_QUOTA_PER_PARENT` (default `400`).
 - **Dependencies**: Consumed by `server/routes/tutorRoutes.ts` and `server/ws/liveBridge.ts`.
-- **Acceptance Criteria & Tests**: Exceeding daily quota returns `429` HTTP / `4429` WS close (`tests/usageMonitor.test.ts`).
+- **Acceptance Criteria & Tests**: Exceeding daily quota returns `429` HTTP / `4429` WS close (`tests/usageMonitor.test.ts`, `tests/wsAuth.test.ts`).
 
 ### `server/validation.ts` & `server/schemas.ts`
-- **Responsibility**: Strict sanitization of incoming learner payloads, audio size/MIME allowlists, text length caps, curriculum unit sanitization, and Zod/runtime output validation of tutor responses (`parseTutorTurnJson`, `parseStreamCardBlock`).
+- **Responsibility**: Strict sanitization of incoming learner payloads, audio size/MIME allowlists, text length caps, authoritative server-side `CURRICULUM_CATALOG` lookup (`validateCurriculumUnitContext`), and runtime output validation of tutor responses (`parseTutorTurnJson`, `parseStreamCardBlock`).
 - **Disposition**: Added.
-- **Changes**: Bounded text inputs, validated `audio/*` MIME prefixes and byte lengths, and added safe fallback StageCards when LLM output is malformed.
+- **Changes**: Bounded text inputs, validated `audio/*` MIME prefixes and byte lengths, resolved curated unit objectives/criteria authoritatively from `CURRICULUM_CATALOG` rather than trusting spoofed browser objectives, enforced score-consistent mastery floors (`score < 70` -> `developing`), and added safe fallback StageCards when LLM output is malformed.
 - **Dependencies**: Used by `server/routes/tutorRoutes.ts`, `server/ws/liveBridge.ts`, and `server/providers/geminiProvider.ts`.
-- **Acceptance Criteria & Tests**: `tests/validation.test.ts` asserts payload bounds, sanitization, and fallback parsing.
+- **Acceptance Criteria & Tests**: `tests/validation.test.ts` and `tests/schemas.test.ts` assert payload bounds, catalog authority, mastery floor clamping, and fallback parsing.
 
 ### `server/providers/types.ts` & `server/providers/geminiProvider.ts`
 - **Responsibility**: Provider-independent AI interfaces (`TextTutorProvider`, `TranscriptionProvider`, `SpeechProvider`, `LiveVoiceProvider`) and the Google Gemini adapter.
@@ -35,11 +35,11 @@ This specification documents the engineering remediation applied across the Brig
 - **Acceptance Criteria & Tests**: Route tests inject a mock `TutorProviderBundle` without hitting live Gemini APIs (`tests/routes.test.ts`).
 
 ### `server/routes/tutorRoutes.ts`, `server/ws/liveBridge.ts` & `server.ts`
-- **Responsibility**: Express router (`/api/tutor/*`), Live Voice WebSocket bridge (`/ws/live`), and HTTP server bootstrap with Vite middleware/static serving.
-- **Disposition**: Refactored (`server.ts` slimmed; routes & WS extracted).
-- **Changes**: Enforced Firebase auth, rate limits, daily quotas, input validation, SSE phrase-level TTS streaming (`res.on('close')` guarded by `!res.writableEnded`), and `/api/tutor/usage`.
+- **Responsibility**: Express router (`/api/tutor/*`), Live Voice WebSocket bridge (`/ws/live`), and HTTP server bootstrap (`x-powered-by` disabled) with Vite middleware/static serving.
+- **Disposition**: Hardened (`server.ts`, `tutorRoutes.ts`, `liveBridge.ts`).
+- **Changes**: Enforced Firebase auth, parental consent (`families/{uid}.consentAccepted === true`), and child ownership (`families/{uid}/children/{childId}.ownerId === uid`) before quota consumption, SSE headers, or Live WebSocket slot acquisition; enforced rate limits, daily quotas, input validation, and SSE phrase-level TTS streaming (`res.on('close')` guarded by `!res.writableEnded`).
 - **Dependencies**: `server/auth.ts`, `server/usageMonitor.ts`, `server/providers/*`.
-- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/summarize`, `GET /usage`, and `/ws/live` WebSocket auth (`4401` on missing/invalid tokens, verified `ownerId` enforcement, `4429` daily quota) verified in `tests/routes.test.ts`, `tests/usageMonitor.test.ts`, and `tests/wsAuth.test.ts`.
+- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/summarize`, `GET /usage`, parental consent/child ownership enforcement (`403`/`404` HTTP and `4403`/`4404` WS), and `/ws/live` auth (`4401` on missing/invalid tokens, `4429` daily quota) verified in `tests/routes.test.ts`, `tests/familyAccess.test.ts`, `tests/usageMonitor.test.ts`, and `tests/wsAuth.test.ts`.
 
 ---
 
@@ -59,12 +59,12 @@ This specification documents the engineering remediation applied across the Brig
 - **Dependencies**: `src/types.ts`.
 - **Acceptance Criteria & Tests**: `tests/curriculum.test.ts` verifies band coverage, non-inflation of mastery from practice-only chats, and 3-tier metrics.
 
-### `src/components/ParentalConsentCard.tsx`, `src/components/SignInLanding.tsx` & `src/lib/firebase.ts`
-- **Responsibility**: Explicit parental AI consent gate, production parent-owned onboarding, Firestore persistence, JSON family export, per-child history deletion, Google re-authentication, and salted PBKDF2 Parent Quick PIN hashing (`hashParentPin`, `verifyParentPin`).
-- **Disposition**: Refactored / Added (`ParentalConsentCard.tsx`).
-- **Changes**: Removed silent starter-profile auto-seeding from `ensureFamilyAndStarterChildren`; added `createChildProfile(uid, input)` matching `firestore.rules` schema validation and explicit opt-in `seedDemoChildrenForFamily(uid)`; updated `SignInLanding.tsx` to showcase generic Nursery–SSS tracks instead of named sibling profiles; added transient-audio consent disclosures and PBKDF2 PIN + Google re-auth.
+### `src/components/ParentalConsentCard.tsx`, `src/components/SignInLanding.tsx`, `src/lib/firebasePagination.ts` & `src/lib/firebase.ts`
+- **Responsibility**: Explicit parental AI consent gate, production parent-owned onboarding, Firestore persistence, cursor-paginated session history/deletion, JSON family export, per-child history reset, Google re-authentication, and salted PBKDF2 Parent Quick PIN hashing (`hashParentPin`, `verifyParentPin`).
+- **Disposition**: Refactored / Added (`ParentalConsentCard.tsx`, `firebasePagination.ts`).
+- **Changes**: Removed silent starter-profile auto-seeding from `ensureFamilyAndStarterChildren`; added `createChildProfile(uid, input)` matching `firestore.rules` schema validation and explicit opt-in `seedDemoChildrenForFamily(uid)`; replaced single-query `limit(100)`/`limit(200)` caps in `clearChildSessionHistory`, `deleteChildProfile`, and `loadFamilySessions` with `startAfter` cursor pagination and chunked `<= 400` batch deletes; added transient-audio consent disclosures and PBKDF2 PIN + Google re-auth.
 - **Dependencies**: `firebase/auth`, `firebase/firestore`, `firestore.rules`.
-- **Acceptance Criteria & Tests**: `firestore.rules` linted with `npx eslint firestore.rules` and deployed via Firebase.
+- **Acceptance Criteria & Tests**: `firestore.rules` linted with `npx eslint firestore.rules`; multi-page cursor pagination and batch deletion verified in `tests/pagination.test.ts`.
 
 ### `src/components/FamilyLauncher.tsx`, `src/components/CoachingStudio.tsx`, `src/components/ParentCorner.tsx`, `src/components/ChildProgressChart.tsx`
 - **Responsibility**: Multi-child studio dashboard with learner onboarding, voice/text coaching desk, parent controls, and Recharts analytics.

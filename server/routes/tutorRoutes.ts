@@ -2,7 +2,9 @@ import express, { RequestHandler } from 'express';
 import {
   AuthenticatedRequest,
   checkRateLimit,
+  FamilyAccessVerifier,
   requireAuthenticatedParent,
+  verifyFamilyAndChildAccess,
 } from '../auth';
 import { TutorProviderBundle } from '../providers/types';
 import { parseStreamCardBlock } from '../schemas';
@@ -54,11 +56,13 @@ function findEarlyPhraseSplit(buffer: string, isFirstClause: boolean): number {
 export interface CreateTutorRouterOptions {
   providers: TutorProviderBundle;
   authMiddleware?: RequestHandler;
+  verifyFamilyAccess?: FamilyAccessVerifier;
 }
 
 export function createTutorRouter({
   providers,
   authMiddleware = requireAuthenticatedParent,
+  verifyFamilyAccess = verifyFamilyAndChildAccess,
 }: CreateTutorRouterOptions): express.Router {
   const router = express.Router();
 
@@ -80,19 +84,12 @@ export function createTutorRouter({
   router.post('/respond-stream', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
 
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`turn:${uid}`, 30, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
       res.status(429).json({ error: 'Too many coaching requests. Please pause for a moment.' });
-      return;
-    }
-
-    const dailyQuota = checkAndRecordDailyUsage(uid, 'text_turn');
-    if (!dailyQuota.allowed) {
-      res.status(429).json({
-        error: `Daily family AI coaching limit (${dailyQuota.snapshot.dailyLimit} requests) reached. Please resume tomorrow.`,
-      });
       return;
     }
 
@@ -123,6 +120,26 @@ export function createTutorRouter({
         audioBase64: audioCheck.audioBase64,
         mimeType: audioCheck.mimeType,
       };
+    }
+
+    const access = await verifyFamilyAccess({
+      uid,
+      idToken: authUser.idToken,
+      childId: child.id,
+    });
+    if (!access.allowed) {
+      res.status(access.statusCode ?? 403).json({
+        error: access.reason ?? 'Parental consent and learner verification required.',
+      });
+      return;
+    }
+
+    const dailyQuota = checkAndRecordDailyUsage(uid, 'text_turn');
+    if (!dailyQuota.allowed) {
+      res.status(429).json({
+        error: `Daily family AI coaching limit (${dailyQuota.snapshot.dailyLimit} requests) reached. Please resume tomorrow.`,
+      });
+      return;
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -329,11 +346,37 @@ export function createTutorRouter({
 
   router.post('/speak-stream', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`tts:${uid}`, 45, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
       res.status(429).json({ error: 'Too many read-aloud requests. Please wait a moment.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const text = sanitizePlainText(body.text, MAX_TTS_TEXT_LENGTH);
+    const readingSpeed = validateReadingSpeed(body.readingSpeed);
+    const optionalChildId =
+      typeof body.childId === 'string' && body.childId.trim()
+        ? body.childId.trim()
+        : undefined;
+
+    if (!text) {
+      res.status(400).json({ error: 'Missing text for speech synthesis.' });
+      return;
+    }
+
+    const access = await verifyFamilyAccess({
+      uid,
+      idToken: authUser.idToken,
+      childId: optionalChildId,
+    });
+    if (!access.allowed) {
+      res.status(access.statusCode ?? 403).json({
+        error: access.reason ?? 'Parental consent verification required.',
+      });
       return;
     }
 
@@ -342,15 +385,6 @@ export function createTutorRouter({
       res.status(429).json({
         error: `Daily family read-aloud limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
       });
-      return;
-    }
-
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const text = sanitizePlainText(body.text, MAX_TTS_TEXT_LENGTH);
-    const readingSpeed = validateReadingSpeed(body.readingSpeed);
-
-    if (!text) {
-      res.status(400).json({ error: 'Missing text for speech synthesis.' });
       return;
     }
 
@@ -390,19 +424,12 @@ export function createTutorRouter({
 
   router.post('/transcribe', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`transcribe:${uid}`, 30, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
       res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.' });
-      return;
-    }
-
-    const dailyQuota = checkAndRecordDailyUsage(uid, 'transcription');
-    if (!dailyQuota.allowed) {
-      res.status(429).json({
-        error: `Daily family transcription limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
-      });
       return;
     }
 
@@ -413,6 +440,30 @@ export function createTutorRouter({
         res.status(400).json({ error: audioCheck.error });
         return;
       }
+      const optionalChildId =
+        typeof body.childId === 'string' && body.childId.trim()
+          ? body.childId.trim()
+          : undefined;
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId: optionalChildId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent verification required.',
+        });
+        return;
+      }
+
+      const dailyQuota = checkAndRecordDailyUsage(uid, 'transcription');
+      if (!dailyQuota.allowed) {
+        res.status(429).json({
+          error: `Daily family transcription limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
+        });
+        return;
+      }
+
       const childName = sanitizePlainText(body.childName, 50) || 'the child';
       const text = await providers.transcription.transcribeAudio({
         audioBase64: audioCheck.audioBase64,
@@ -430,19 +481,12 @@ export function createTutorRouter({
 
   router.post('/turn', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`turn:${uid}`, 30, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
       res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.' });
-      return;
-    }
-
-    const dailyQuota = checkAndRecordDailyUsage(uid, 'text_turn');
-    if (!dailyQuota.allowed) {
-      res.status(429).json({
-        error: `Daily family AI coaching limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
-      });
       return;
     }
 
@@ -460,6 +504,26 @@ export function createTutorRouter({
 
       if (!child || !subject || !topic) {
         res.status(400).json({ error: 'Missing or invalid child, subject, or topic.' });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId: child.id,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
+        return;
+      }
+
+      const dailyQuota = checkAndRecordDailyUsage(uid, 'text_turn');
+      if (!dailyQuota.allowed) {
+        res.status(429).json({
+          error: `Daily family AI coaching limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
+        });
         return;
       }
 
@@ -485,7 +549,8 @@ export function createTutorRouter({
 
   router.post('/speak', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`tts:${uid}`, 45, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
@@ -493,21 +558,37 @@ export function createTutorRouter({
       return;
     }
 
-    const dailyQuota = checkAndRecordDailyUsage(uid, 'speech_stream');
-    if (!dailyQuota.allowed) {
-      res.status(429).json({
-        error: `Daily family read-aloud limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
-      });
-      return;
-    }
-
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const text = sanitizePlainText(body.text, MAX_TTS_TEXT_LENGTH);
       const readingSpeed = validateReadingSpeed(body.readingSpeed);
+      const optionalChildId =
+        typeof body.childId === 'string' && body.childId.trim()
+          ? body.childId.trim()
+          : undefined;
 
       if (!text) {
         res.status(400).json({ error: 'Missing text for speech synthesis.' });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId: optionalChildId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent verification required.',
+        });
+        return;
+      }
+
+      const dailyQuota = checkAndRecordDailyUsage(uid, 'speech_stream');
+      if (!dailyQuota.allowed) {
+        res.status(429).json({
+          error: `Daily family read-aloud limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
+        });
         return;
       }
 
@@ -523,7 +604,8 @@ export function createTutorRouter({
 
   router.post('/summarize', authMiddleware, async (req, res) => {
     if (!ensureConfigured(res)) return;
-    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
     const rate = checkRateLimit(`summarize:${uid}`, 20, 60_000);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
@@ -540,6 +622,18 @@ export function createTutorRouter({
 
       if (!child || !subject || !topic) {
         res.status(400).json({ error: 'Missing or invalid child, subject, or topic.' });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId: child.id,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
         return;
       }
 

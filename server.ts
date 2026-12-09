@@ -13,6 +13,7 @@ const PORT = 3000;
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {

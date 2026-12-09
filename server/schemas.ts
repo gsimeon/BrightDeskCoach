@@ -87,16 +87,16 @@ export function validateMasteryCheck(
   const score = Number.isFinite(rawScore)
     ? Math.min(100, Math.max(0, Math.round(rawScore)))
     : 0;
-  const objectiveMet = Boolean(obj.objectiveMet);
+  const objectiveMet = Boolean(obj.objectiveMet) && score >= 70;
   const rawStatus = typeof obj.status === 'string' ? (obj.status as MasteryStatus) : undefined;
-  const status: MasteryStatus =
-    rawStatus && VALID_MASTERY_STATUSES.has(rawStatus)
-      ? rawStatus
-      : objectiveMet
-        ? score >= 90
-          ? 'mastered'
-          : 'proficient'
-        : 'developing';
+  let status: MasteryStatus;
+  if (!objectiveMet) {
+    status = 'developing';
+  } else if (rawStatus && VALID_MASTERY_STATUSES.has(rawStatus) && (rawStatus === 'proficient' || rawStatus === 'mastered')) {
+    status = score >= 90 ? rawStatus : 'proficient';
+  } else {
+    status = score >= 90 ? 'mastered' : 'proficient';
+  }
 
   return {
     assessed: true,

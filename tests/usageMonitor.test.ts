@@ -88,10 +88,12 @@ test('tutorRoutes GET /usage and POST /turn return 429 when DAILY_TUTOR_QUOTA_PE
     '/api/tutor',
     createTutorRouter({
       providers: createStubProviders(),
+      verifyFamilyAccess: async () => ({ allowed: true }),
       authMiddleware: (req, _res, next) => {
         (req as AuthenticatedRequest).authUser = {
           uid: 'quota-route-uid',
           email: 'parent@example.com',
+          idToken: 'quota-test-token',
         };
         next();
       },

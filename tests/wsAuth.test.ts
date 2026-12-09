@@ -53,13 +53,22 @@ function createMockWsProviders(
 
 async function startWsServer(options: {
   providers: TutorProviderBundle;
-  verifyToken: (idToken: string) => Promise<{ uid: string; email: string }>;
+  verifyToken: (idToken: string) => Promise<{ uid: string; email: string; idToken?: string }>;
+  verifyFamilyAccess?: (params: {
+    uid: string;
+    idToken?: string;
+    childId?: string;
+  }) => Promise<{ allowed: boolean; statusCode?: 400 | 403 | 404 | 503; reason?: string }>;
 }) {
   const server = http.createServer((_req, res) => {
     res.statusCode = 404;
     res.end();
   });
-  const wss = attachLiveVoiceWebSocket(server, options);
+  const wss = attachLiveVoiceWebSocket(server, {
+    providers: options.providers,
+    verifyToken: options.verifyToken,
+    verifyFamilyAccess: options.verifyFamilyAccess ?? (async () => ({ allowed: true })),
+  });
 
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve());
@@ -288,6 +297,71 @@ test('WebSocket /ws/live enforces daily parent quota (4429)', async () => {
       process.env.DAILY_TUTOR_QUOTA_PER_PARENT = prevLimit;
     }
     resetUsageBucketsForTest();
+    await ctx.shutdown();
+  }
+});
+
+test('WebSocket /ws/live rejects unconsented families (4403) and missing children (4404)', async () => {
+  resetUsageBucketsForTest();
+  let connected = false;
+  const ctx = await startWsServer({
+    providers: createMockWsProviders(() => {
+      connected = true;
+    }),
+    verifyToken: async () => ({
+      uid: 'ws-parent-1',
+      email: 'parent@example.com',
+      idToken: 'valid-tok',
+    }),
+    verifyFamilyAccess: async ({ childId }) => {
+      if (childId === 'missing-child') {
+        return {
+          allowed: false,
+          statusCode: 404,
+          reason: 'Learner profile not found in your family account.',
+        };
+      }
+      return {
+        allowed: false,
+        statusCode: 403,
+        reason: 'Parental AI consent must be accepted before coaching can begin.',
+      };
+    },
+  });
+
+  try {
+    const wsConsent = new WebSocket(ctx.wsUrl);
+    const consentClosed = waitForCloseAndMessages(wsConsent);
+    await new Promise<void>((resolve) => wsConsent.once('open', () => resolve()));
+    wsConsent.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'valid-tok',
+        child: { id: 'child-1', name: 'Ada', age: 8 },
+        subject: 'English',
+        topic: 'Phonics',
+      })
+    );
+    const res1 = await consentClosed;
+    assert.equal(res1.code, 4403);
+    assert.match(String(res1.messages[0]?.message), /consent/i);
+
+    const wsChild = new WebSocket(ctx.wsUrl);
+    const childClosed = waitForCloseAndMessages(wsChild);
+    await new Promise<void>((resolve) => wsChild.once('open', () => resolve()));
+    wsChild.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'valid-tok',
+        child: { id: 'missing-child', name: 'Ada', age: 8 },
+        subject: 'English',
+        topic: 'Phonics',
+      })
+    );
+    const res2 = await childClosed;
+    assert.equal(res2.code, 4404);
+    assert.equal(connected, false);
+  } finally {
     await ctx.shutdown();
   }
 });

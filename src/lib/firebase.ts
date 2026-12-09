@@ -9,20 +9,29 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
+  DocumentData,
+  DocumentReference,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   limit,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  collectFamilyDocsPaginated,
+  deleteChildSessionsPaginated,
+} from './firebasePagination';
 import { DEMO_CHILDREN_SEED, getSubjectSuggestionsForChild } from '../data/curriculum';
 import {
   ChildProfile,
@@ -403,14 +412,32 @@ export async function seedDemoChildrenForFamily(uid: string): Promise<ChildProfi
 export async function loadFamilySessions(uid: string): Promise<CoachingSession[]> {
   const path = `families/${uid}/sessions`;
   try {
-    const q = query(
-      collection(db, 'families', uid, 'sessions'),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
+    const sessionsCol = collection(db, 'families', uid, 'sessions');
+    const docs = await collectFamilyDocsPaginated<DocumentReference<DocumentData>>({
+      pageSize: 200,
+      maxPages: 15,
+      fetchPage: async (cursor, pageSize) => {
+        const q = cursor
+          ? query(
+              sessionsCol,
+              where('ownerId', '==', uid),
+              startAfter(cursor as unknown as QueryDocumentSnapshot<DocumentData>),
+              limit(pageSize)
+            )
+          : query(sessionsCol, where('ownerId', '==', uid), limit(pageSize));
+        const snap = await getDocs(q);
+        return {
+          docs: snap.docs as unknown as Array<
+            QueryDocumentSnapshot<DocumentData> & {
+              ref: DocumentReference<DocumentData>;
+              data: () => Record<string, unknown>;
+            }
+          >,
+        };
+      },
+    });
+    const list = docs.map((d) => {
+      const data = d.data();
       const rawTs = data.createdAt as { toDate?: () => Date } | undefined;
       const createdAtIso = rawTs?.toDate ? rawTs.toDate().toISOString() : new Date().toISOString();
       const rawLang = data.coachingLanguage;
@@ -532,27 +559,40 @@ export async function clearChildSessionHistory(
   const cleanChildId = sanitizeId(childId);
   const path = `families/${uid}/sessions`;
   try {
-    const q = query(
-      collection(db, 'families', uid, 'sessions'),
-      where('ownerId', '==', uid),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    const batch = writeBatch(db);
-    for (const d of snap.docs) {
-      const data = d.data() as { childId?: string };
-      if (data.childId === cleanChildId) {
-        batch.delete(d.ref);
-      }
-    }
-    batch.update(doc(db, 'families', uid, 'children', cleanChildId), {
+    const sessionsCol = collection(db, 'families', uid, 'sessions');
+    await deleteChildSessionsPaginated<DocumentReference<DocumentData>>({
+      childId: cleanChildId,
+      pageSize: 200,
+      batchLimit: 400,
+      fetchPage: async (cursor, pageSize) => {
+        const q = cursor
+          ? query(
+              sessionsCol,
+              where('ownerId', '==', uid),
+              startAfter(cursor as unknown as QueryDocumentSnapshot<DocumentData>),
+              limit(pageSize)
+            )
+          : query(sessionsCol, where('ownerId', '==', uid), limit(pageSize));
+        const snap = await getDocs(q);
+        return {
+          docs: snap.docs as unknown as Array<
+            QueryDocumentSnapshot<DocumentData> & {
+              ref: DocumentReference<DocumentData>;
+              data: () => Record<string, unknown>;
+            }
+          >,
+        };
+      },
+      createBatch: () => writeBatch(db),
+    });
+
+    await updateDoc(doc(db, 'families', uid, 'children', cleanChildId), {
       lastTopicSummary: 'Cleared by parent — ready for a fresh start.',
       starsEarned: 0,
       sessionsCompleted: 0,
       earnedBadges: [],
       updatedAt: serverTimestamp(),
     });
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -565,21 +605,34 @@ export async function deleteChildProfile(
   const cleanChildId = sanitizeId(childId);
   const childPath = `families/${uid}/children/${cleanChildId}`;
   try {
-    const q = query(
-      collection(db, 'families', uid, 'sessions'),
-      where('ownerId', '==', uid),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    const batch = writeBatch(db);
-    for (const d of snap.docs) {
-      const data = d.data() as { childId?: string };
-      if (data.childId === cleanChildId) {
-        batch.delete(d.ref);
-      }
-    }
-    batch.delete(doc(db, 'families', uid, 'children', cleanChildId));
-    await batch.commit();
+    const sessionsCol = collection(db, 'families', uid, 'sessions');
+    await deleteChildSessionsPaginated<DocumentReference<DocumentData>>({
+      childId: cleanChildId,
+      pageSize: 200,
+      batchLimit: 400,
+      fetchPage: async (cursor, pageSize) => {
+        const q = cursor
+          ? query(
+              sessionsCol,
+              where('ownerId', '==', uid),
+              startAfter(cursor as unknown as QueryDocumentSnapshot<DocumentData>),
+              limit(pageSize)
+            )
+          : query(sessionsCol, where('ownerId', '==', uid), limit(pageSize));
+        const snap = await getDocs(q);
+        return {
+          docs: snap.docs as unknown as Array<
+            QueryDocumentSnapshot<DocumentData> & {
+              ref: DocumentReference<DocumentData>;
+              data: () => Record<string, unknown>;
+            }
+          >,
+        };
+      },
+      createBatch: () => writeBatch(db),
+    });
+
+    await deleteDoc(doc(db, 'families', uid, 'children', cleanChildId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, childPath);
   }

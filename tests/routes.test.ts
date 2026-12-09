@@ -106,10 +106,12 @@ test('Authenticated tutor /turn, /respond-stream, and /summarize validate inputs
     '/api/tutor',
     createTutorRouter({
       providers: createMockProviders(),
+      verifyFamilyAccess: async () => ({ allowed: true }),
       authMiddleware: (req, _res, next) => {
         (req as AuthenticatedRequest).authUser = {
           uid: 'parent-test-uid',
           email: 'parent@example.com',
+          idToken: 'mock-id-token',
         };
         next();
       },
@@ -201,6 +203,110 @@ test('Authenticated tutor /turn, /respond-stream, and /summarize validate inputs
     assert.equal(sumRes.status, 200);
     const sumBody = (await sumRes.json()) as { starsAwarded: number };
     assert.equal(sumBody.starsAwarded, 4);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('Tutor HTTP routes block requests when parental consent or child ownership fails', async () => {
+  let providerCalled = false;
+  const baseProviders = createMockProviders();
+  const guardedProviders: TutorProviderBundle = {
+    ...baseProviders,
+    text: {
+      async generateStructuredTurn(params) {
+        providerCalled = true;
+        return baseProviders.text.generateStructuredTurn(params);
+      },
+      async *streamTurnText(params) {
+        providerCalled = true;
+        yield* baseProviders.text.streamTurnText(params);
+      },
+      async summarizeSession(params) {
+        providerCalled = true;
+        return baseProviders.text.summarizeSession(params);
+      },
+    },
+    speech: {
+      async *streamSpeechPcm(params) {
+        providerCalled = true;
+        yield* baseProviders.speech.streamSpeechPcm(params);
+      },
+      async synthesizeSpeechWav(params) {
+        providerCalled = true;
+        return baseProviders.speech.synthesizeSpeechWav(params);
+      },
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/tutor',
+    createTutorRouter({
+      providers: guardedProviders,
+      authMiddleware: (req, _res, next) => {
+        (req as AuthenticatedRequest).authUser = {
+          uid: 'parent-no-consent',
+          email: 'parent@example.com',
+          idToken: 'mock-token',
+        };
+        next();
+      },
+      verifyFamilyAccess: async ({ childId }) => {
+        if (childId === 'missing-child') {
+          return {
+            allowed: false,
+            statusCode: 404,
+            reason: 'Learner profile not found in your family account.',
+          };
+        }
+        return {
+          allowed: false,
+          statusCode: 403,
+          reason: 'Parental AI consent must be accepted before coaching can begin.',
+        };
+      },
+    })
+  );
+
+  const { server, baseUrl } = await startTestServer(app);
+  try {
+    const turnBlocked = await fetch(`${baseUrl}/api/tutor/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        child: { id: 'child-1', name: 'Ada', age: 8 },
+        subject: 'Mathematics',
+        topic: 'Fractions',
+      }),
+    });
+    assert.equal(turnBlocked.status, 403);
+
+    const streamMissingChild = await fetch(`${baseUrl}/api/tutor/respond-stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        child: { id: 'missing-child', name: 'Ada', age: 8 },
+        subject: 'Mathematics',
+        topic: 'Fractions',
+        studentInput: 'Hello',
+      }),
+    });
+    assert.equal(streamMissingChild.status, 404);
+
+    const speakBlocked = await fetch(`${baseUrl}/api/tutor/speak-stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        childId: 'child-1',
+        text: 'Hello learner',
+      }),
+    });
+    assert.equal(speakBlocked.status, 403);
+
+    assert.equal(providerCalled, false);
   } finally {
     server.closeAllConnections();
     server.close();
