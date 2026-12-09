@@ -1,25 +1,120 @@
-import { ArrowRight, Mic, Sparkles, Star, Volume2 } from 'lucide-react';
-import { formatClassLevel } from '../data/curriculum';
-import { ChildProfile, CurriculumLabelMode } from '../types';
+import { FormEvent, useState } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  Loader2,
+  Mic,
+  Plus,
+  Sparkles,
+  Star,
+  UserPlus,
+  Volume2,
+} from 'lucide-react';
+import { AVATAR_PRESET_OPTIONS, formatClassLevel } from '../data/curriculum';
+import {
+  computeThreeTierProgress,
+  getRecommendedNextUnits,
+  LEVEL_PRESET_OPTIONS,
+} from '../data/curriculumCatalog';
+import { CreateChildInput } from '../lib/firebase';
+import {
+  ChildProfile,
+  CoachingSession,
+  CurriculumLabelMode,
+  ReadingSpeed,
+  SpeechMode,
+  VisualSupportLevel,
+} from '../types';
 import { ChildAvatar } from './ChildAvatar';
 
 interface FamilyLauncherProps {
   familyName: string;
   childrenList: ChildProfile[];
+  sessions?: CoachingSession[];
   labelMode: CurriculumLabelMode;
   onChangeLabelMode: (mode: CurriculumLabelMode) => void;
   onSelectChild: (child: ChildProfile) => void;
+  onCreateChild: (input: Omit<CreateChildInput, 'sortOrder'>) => Promise<void>;
+  onLoadDemoChildren: () => Promise<void>;
   onOpenParentCorner: () => void;
 }
 
 export function FamilyLauncher({
   familyName,
   childrenList,
+  sessions = [],
   labelMode,
   onChangeLabelMode,
   onSelectChild,
+  onCreateChild,
+  onLoadDemoChildren,
   onOpenParentCorner,
 }: FamilyLauncherProps) {
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [creatingChild, setCreatingChild] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [nameDraft, setNameDraft] = useState('');
+  const [ageDraft, setAgeDraft] = useState(7);
+  const [presetValue, setPresetValue] = useState('Primary 2|Grade 2');
+  const [trackDraft, setTrackDraft] = useState('Core Fluency & Discovery');
+  const [speechModeDraft, setSpeechModeDraft] = useState<SpeechMode>('patient_turn');
+  const [readingSpeedDraft, setReadingSpeedDraft] = useState<ReadingSpeed>('gentle');
+  const [visualSupportDraft, setVisualSupportDraft] =
+    useState<VisualSupportLevel>('high_visual');
+  const [avatarDraft, setAvatarDraft] = useState<string>(AVATAR_PRESET_OPTIONS[0].key);
+  const [guidanceDraft, setGuidanceDraft] = useState('');
+
+  async function handleCreateSubmit(e: FormEvent) {
+    e.preventDefault();
+    const cleanName = nameDraft.trim();
+    if (!cleanName) {
+      setFormError('Please enter your child’s first name or nickname.');
+      return;
+    }
+
+    const [primaryLevel, gradeLevel] = presetValue.split('|');
+    setCreatingChild(true);
+    setFormError(null);
+    try {
+      await onCreateChild({
+        name: cleanName,
+        age: ageDraft,
+        primaryLevel: primaryLevel || 'Primary 1',
+        gradeLevel: gradeLevel || 'Grade 1',
+        learningTrack: trackDraft.trim() || `${primaryLevel || 'Primary'} Core Path`,
+        speechMode: speechModeDraft,
+        readingSpeed: readingSpeedDraft,
+        visualSupportLevel: visualSupportDraft,
+        avatarKey: avatarDraft,
+        parentGuidanceNote: guidanceDraft.trim(),
+      });
+      setNameDraft('');
+      setGuidanceDraft('');
+      setShowAddForm(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save learner profile.');
+    } finally {
+      setCreatingChild(false);
+    }
+  }
+
+  async function handleDemoSeedClick() {
+    setLoadingDemo(true);
+    setFormError(null);
+    try {
+      await onLoadDemoChildren();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to load sample profiles.');
+    } finally {
+      setLoadingDemo(false);
+    }
+  }
+
+  const isOnboardingEmpty = childrenList.length === 0;
+  const shouldRenderCreateForm = isOnboardingEmpty || showAddForm;
+
   return (
     <main className="max-w-7xl mx-auto px-6 py-10 space-y-10">
       {/* Studio Welcome Hero */}
@@ -30,12 +125,14 @@ export function FamilyLauncher({
               {familyName} <span aria-hidden="true">·</span> Guided Voice &amp; Visual Studio
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight text-balance">
-              Who is learning with Coach Sunny today?
+              {isOnboardingEmpty
+                ? 'Welcome — set up your family learning desk'
+                : 'Who is learning with Coach Sunny today?'}
             </h1>
             <p className="text-base text-slate-600 max-w-2xl leading-relaxed">
-              Coach Sunny knows each child by name, adapts his speaking pace and questions to their
-              exact level, listens patiently when they answer out loud, and celebrates every step of
-              growth.
+              Coach Sunny adapts speaking pace, visual support, and curriculum level to each
+              learner profile you create, listens patiently when they answer out loud, and tracks
+              effort alongside verified mastery.
             </p>
           </div>
 
@@ -104,8 +201,8 @@ export function FamilyLauncher({
           <div className="space-y-2 text-center sm:text-left">
             <h2 className="font-display text-lg font-semibold text-slate-900">Coach Sunny</h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Friendly personal teacher for all five children — ready with patient voice guidance
-              and read-aloud encouragement.
+              Friendly personal teacher for every learner in your family — ready with patient
+              voice guidance and read-aloud encouragement.
             </p>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs text-slate-500 pt-1">
               <span className="inline-flex items-center gap-1">
@@ -122,77 +219,331 @@ export function FamilyLauncher({
         </div>
       </section>
 
-      {/* Five Siblings Studio Grid */}
-      <section aria-label="Children learning profiles" className="space-y-5">
-        <div className="flex items-baseline justify-between gap-4">
-          <h2 className="font-display text-2xl font-semibold text-slate-900">
-            Select a Student Desk
-          </h2>
-          <span className="text-xs text-slate-500 font-mono-num">
-            {childrenList.length} synced profiles
-          </span>
-        </div>
+      {/* Parent Onboarding & Add Learner Form */}
+      {shouldRenderCreateForm && (
+        <section
+          aria-label="Create learner profile"
+          className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-700 shrink-0">
+                <UserPlus className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="font-display text-xl font-bold text-slate-900">
+                  {isOnboardingEmpty ? 'Add Your First Learner' : 'Add Another Learner'}
+                </h2>
+                <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+                  Create a dedicated desk with your child&apos;s class level and comfortable pacing.
+                  Store learning accommodations only — never medical or clinical records.
+                </p>
+              </div>
+            </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-          {childrenList.map((child) => {
-            const isPatientMode = child.speechMode === 'patient_turn';
-            return (
-              <article
-                key={child.id}
-                className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-6 hover:border-sky-300 transition-colors"
+            {!isOnboardingEmpty && (
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
               >
-                <div className="space-y-4">
-                  <div className="flex items-start gap-4">
-                    <ChildAvatar
-                      avatarKey={child.avatarKey}
-                      name={child.name}
-                      className="w-20 h-20"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <h3 className="font-display text-xl font-bold text-slate-900 truncate">
-                        {child.name}
-                      </h3>
-                      <p className="text-xs font-medium text-slate-600">
-                        Age <span className="font-mono-num">{child.age}</span>{' '}
-                        <span aria-hidden="true">·</span> {formatClassLevel(child, labelMode)}
-                      </p>
-                      <p className="text-xs text-sky-700 font-medium">{child.learningTrack}</p>
+                Cancel
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={handleCreateSubmit} className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+              <div className="sm:col-span-4 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Learner Name or Nickname
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={50}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  placeholder="e.g. Chidi or Maya"
+                  className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Age</label>
+                <input
+                  type="number"
+                  min={2}
+                  max={18}
+                  value={ageDraft}
+                  onChange={(e) => setAgeDraft(Number(e.target.value) || 6)}
+                  className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm font-mono-num focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="sm:col-span-3 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Class Level</label>
+                <select
+                  value={presetValue}
+                  onChange={(e) => setPresetValue(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+                >
+                  {LEVEL_PRESET_OPTIONS.map((opt) => (
+                    <option key={opt.label} value={`${opt.primaryLevel}|${opt.gradeLevel}`}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Learning Goal</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={trackDraft}
+                  onChange={(e) => setTrackDraft(e.target.value)}
+                  placeholder="e.g. Core Fluency"
+                  className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Voice Mode</label>
+                <select
+                  value={speechModeDraft}
+                  onChange={(e) => setSpeechModeDraft(e.target.value as SpeechMode)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value="patient_turn">Patient Voice (Unlimited Time)</option>
+                  <option value="live_conversation">Live Voice Stream</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Coach Speaking Pace
+                </label>
+                <select
+                  value={readingSpeedDraft}
+                  onChange={(e) => setReadingSpeedDraft(e.target.value as ReadingSpeed)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value="gentle">Gentle &amp; Unhurried</option>
+                  <option value="steady">Steady</option>
+                  <option value="brisk">Brisk</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Visual Support</label>
+                <select
+                  value={visualSupportDraft}
+                  onChange={(e) => setVisualSupportDraft(e.target.value as VisualSupportLevel)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value="high_visual">Large Cards &amp; Visuals</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="study_desk">Study Desk</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">Studio Portrait</label>
+                <select
+                  value={avatarDraft}
+                  onChange={(e) => setAvatarDraft(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  {AVATAR_PRESET_OPTIONS.map((a) => (
+                    <option key={a.key} value={a.key}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                Optional Learning Accommodations Note (non-medical)
+              </label>
+              <input
+                type="text"
+                maxLength={500}
+                value={guidanceDraft}
+                onChange={(e) => setGuidanceDraft(e.target.value)}
+                placeholder="e.g. Allow extra thinking time, short explanations, and visual answer choices."
+                className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+              />
+            </div>
+
+            {formError && (
+              <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
+                {formError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+              <button
+                type="submit"
+                disabled={creatingChild || loadingDemo}
+                className="min-h-[48px] px-6 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {creatingChild ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>Create Learner Profile</span>
+              </button>
+
+              {isOnboardingEmpty && (
+                <button
+                  type="button"
+                  disabled={loadingDemo || creatingChild}
+                  onClick={() => void handleDemoSeedClick()}
+                  className="min-h-[44px] px-4 py-2 bg-[#FAFBFD] hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {loadingDemo && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  <span>Load Sample Demo Profiles (Optional)</span>
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* Family Student Desks Grid */}
+      {childrenList.length > 0 && (
+        <section aria-label="Children learning profiles" className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-baseline gap-3">
+              <h2 className="font-display text-2xl font-semibold text-slate-900">
+                Select a Student Desk
+              </h2>
+              <span className="text-xs text-slate-500 font-mono-num">
+                {childrenList.length} {childrenList.length === 1 ? 'profile' : 'profiles'}
+              </span>
+            </div>
+
+            {!showAddForm && (
+              <button
+                type="button"
+                onClick={() => setShowAddForm(true)}
+                className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-sky-600" aria-hidden="true" />
+                <span>Add Learner</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+            {childrenList.map((child) => {
+              const isPatientMode = child.speechMode === 'patient_turn';
+              const tier = computeThreeTierProgress(child, sessions);
+              const nextRec = getRecommendedNextUnits(child, sessions)[0];
+              return (
+                <article
+                  key={child.id}
+                  className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-6 hover:border-sky-300 transition-colors"
+                >
+                  <div className="space-y-4">
+                    <div className="flex items-start gap-4">
+                      <ChildAvatar
+                        avatarKey={child.avatarKey}
+                        name={child.name}
+                        className="w-20 h-20"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="font-display text-xl font-bold text-slate-900 truncate">
+                          {child.name}
+                        </h3>
+                        <p className="text-xs font-medium text-slate-600">
+                          Age <span className="font-mono-num">{child.age}</span>{' '}
+                          <span aria-hidden="true">·</span> {formatClassLevel(child, labelMode)}
+                        </p>
+                        <p className="text-xs text-sky-700 font-medium">{child.learningTrack}</p>
+                      </div>
                     </div>
+
+                    <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
+                      {child.lastTopicSummary || child.parentGuidanceNote}
+                    </p>
+
+                    {nextRec && (
+                      <div className="bg-[#FAFBFD] border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5">
+                        <BookOpen className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" aria-hidden="true" />
+                        <div className="min-w-0 text-xs leading-relaxed">
+                          <span className="font-semibold text-slate-900">
+                            Next recommended: {nextRec.unit.topic}
+                          </span>
+                          <span className="block text-[11px] text-slate-500 truncate">
+                            {nextRec.unit.subject} · {nextRec.unit.term}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
-                    {child.lastTopicSummary || child.parentGuidanceNote}
-                  </p>
-                </div>
+                  <div className="space-y-4 pt-4 border-t border-slate-100">
+                    <div className="grid grid-cols-3 gap-2 text-center bg-[#FAFBFD] border border-slate-100 rounded-xl p-2.5">
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Participation
+                        </div>
+                        <div className="text-xs font-bold font-mono-num text-slate-900 mt-0.5">
+                          {tier.participationSessions}{' '}
+                          {tier.participationSessions === 1 ? 'lesson' : 'lessons'}
+                        </div>
+                      </div>
+                      <div className="border-x border-slate-200 px-1">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Understanding
+                        </div>
+                        <div className="text-xs font-bold font-mono-num text-indigo-700 mt-0.5">
+                          {tier.understandingUnits}/{tier.totalBandUnits} units
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Mastery
+                        </div>
+                        <div className="text-xs font-bold font-mono-num text-emerald-700 mt-0.5">
+                          {tier.masteredUnits}/{tier.totalBandUnits} units
+                        </div>
+                      </div>
+                    </div>
 
-                <div className="space-y-4 pt-4 border-t border-slate-100">
-                  <div className="flex items-center justify-between text-xs text-slate-500">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                      <Star className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
-                      <span className="font-mono-num">{child.starsEarned}</span> stars
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-num">{child.sessionsCompleted}</span> lessons
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-slate-600">
-                      <Sparkles className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-                      {isPatientMode ? 'Patient Voice' : 'Live Voice'}
-                    </span>
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                        <Star className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                        <span className="font-mono-num">{tier.effortStars}</span> effort stars
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-slate-600">
+                        <Sparkles className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                        {isPatientMode ? 'Patient Voice' : 'Live Voice'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectChild(child)}
+                      className="w-full min-h-[48px] px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <span>Start Lesson with {child.name}</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onSelectChild(child)}
-                    className="w-full min-h-[48px] px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <span>Start Lesson with {child.name}</span>
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </main>
   );
 }

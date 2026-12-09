@@ -3,6 +3,9 @@ export type SpeechMode = 'patient_turn' | 'live_conversation';
 export type ReadingSpeed = 'gentle' | 'steady' | 'brisk';
 export type VisualSupportLevel = 'high_visual' | 'balanced' | 'study_desk';
 export type CoachingLanguage = 'english' | 'french' | 'spanish';
+export type LevelBand = 'nursery' | 'primary' | 'jss' | 'sss' | 'adaptive';
+export type MasteryStatus = 'not_assessed' | 'developing' | 'proficient' | 'mastered';
+export type CurriculumTerm = 'Term 1' | 'Term 2' | 'Term 3' | 'Continuous';
 
 export interface FamilyProfile {
   ownerId: string;
@@ -10,6 +13,9 @@ export interface FamilyProfile {
   email: string;
   curriculumLabelMode: CurriculumLabelMode;
   seededStarterProfiles: boolean;
+  consentAccepted?: boolean;
+  consentAcceptedAt?: string;
+  parentPinHash?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -38,6 +44,55 @@ export interface ChildProfile {
   updatedAt?: unknown;
 }
 
+export interface MasteryCheckResult {
+  assessed: boolean;
+  objectiveMet: boolean;
+  status: MasteryStatus;
+  score: number; // 0-100 rubric score for this turn when assessed
+  evidenceNote: string;
+}
+
+export interface CurriculumAssessmentQuestion {
+  id: string;
+  prompt: string;
+  choices: string[];
+  expectedAnswer: string;
+  explanation: string;
+}
+
+export interface CurriculumLessonContent {
+  overview: string;
+  keyExamples: string[];
+  guidedSteps: string[];
+}
+
+export interface CurriculumUnit {
+  id: string;
+  levelBand: LevelBand;
+  levelLabel: string;
+  term: CurriculumTerm;
+  subject: string;
+  topic: string;
+  subtopics: string[];
+  prerequisites: string[];
+  objectives: string[];
+  lessonSteps: string[];
+  lessonContent: CurriculumLessonContent;
+  assessmentCriteria: string;
+  assessmentQuestions: CurriculumAssessmentQuestion[];
+  nerdcReference: string;
+  masteryPassThreshold: number;
+  coachingLanguage: CoachingLanguage;
+}
+
+export interface ThreeTierProgressSummary {
+  participationSessions: number;
+  effortStars: number;
+  understandingUnits: number;
+  masteredUnits: number;
+  totalBandUnits: number;
+}
+
 export interface CoachingSession {
   id: string;
   ownerId: string;
@@ -49,6 +104,15 @@ export interface CoachingSession {
   mode: SpeechMode;
   turnsCount: number;
   starsAwarded: number;
+  effortStars?: number;
+  curriculumUnitId?: string;
+  curriculumVersion?: string;
+  curriculumSource?: string;
+  levelBand?: LevelBand;
+  masteryStatus?: MasteryStatus;
+  masteryScore?: number;
+  assessmentPassedCount?: number;
+  assessmentTotalCount?: number;
   highlightSummary: string;
   nextStepTip: string;
   createdAtIso?: string;
@@ -69,6 +133,7 @@ export interface TutorTurnMessage {
   text: string;
   feedbackTone?: 'celebrate' | 'encourage' | 'guide' | 'explain';
   feedbackLabel?: string;
+  masteryCheck?: MasteryCheckResult;
   timestamp: string;
 }
 
@@ -77,6 +142,7 @@ export interface TutorTurnResponse {
   feedbackTone: 'celebrate' | 'encourage' | 'guide' | 'explain';
   feedbackLabel: string;
   earnedStar: boolean;
+  masteryCheck?: MasteryCheckResult;
   lessonSummaryHint: string;
   stageCard: StageCard;
 }

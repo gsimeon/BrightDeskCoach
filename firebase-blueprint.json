@@ -34,6 +34,18 @@
           "type": "boolean",
           "description": "Indicates starter sibling profiles have been initialized."
         },
+        "consentAccepted": {
+          "type": "boolean",
+          "description": "Indicates verified parent consented to interactive AI coaching."
+        },
+        "consentAcceptedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "parentPinHash": {
+          "type": "string",
+          "maxLength": 160
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -198,6 +210,38 @@
           "type": "integer"
         },
         "starsAwarded": {
+          "type": "integer"
+        },
+        "effortStars": {
+          "type": "integer"
+        },
+        "curriculumUnitId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "curriculumVersion": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "curriculumSource": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "levelBand": {
+          "type": "string",
+          "enum": ["nursery", "primary", "jss", "sss", "adaptive"]
+        },
+        "masteryStatus": {
+          "type": "string",
+          "enum": ["not_assessed", "developing", "proficient", "mastered"]
+        },
+        "masteryScore": {
+          "type": "integer"
+        },
+        "assessmentPassedCount": {
+          "type": "integer"
+        },
+        "assessmentTotalCount": {
           "type": "integer"
         },
         "highlightSummary": {

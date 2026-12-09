@@ -17,18 +17,28 @@ import {
   Volume2,
 } from 'lucide-react';
 import { BadgeDefinition, evaluateNewlyUnlockedBadges } from '../data/badges';
-import { formatClassLevel, SUBJECT_TOPICS_BY_CHILD } from '../data/curriculum';
+import { formatClassLevel, getSubjectSuggestionsForChild } from '../data/curriculum';
+import {
+  CURRICULUM_CATALOG_VERSION,
+  CURRICULUM_SOURCE,
+  findCurriculumUnit,
+  getCatalogUnitsForBand,
+  inferLevelBandFromChild,
+} from '../data/curriculumCatalog';
 import {
   blobToBase64,
   float32ToBase64Pcm16,
   PcmStreamPlayer,
   WavAudioPlayer,
 } from '../lib/audioEngine';
+import { getAuthIdToken } from '../lib/firebase';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
   CurriculumLabelMode,
+  LevelBand,
+  MasteryStatus,
   SpeechMode,
   StageCard,
   TutorTurnMessage,
@@ -50,6 +60,15 @@ interface CoachingStudioProps {
     mode: SpeechMode;
     turnsCount: number;
     starsAwarded: number;
+    effortStars?: number;
+    curriculumUnitId?: string;
+    curriculumVersion?: string;
+    curriculumSource?: string;
+    levelBand?: LevelBand;
+    masteryStatus?: MasteryStatus;
+    masteryScore?: number;
+    assessmentPassedCount?: number;
+    assessmentTotalCount?: number;
     highlightSummary: string;
     nextStepTip: string;
     earnedBadges?: string[];
@@ -66,20 +85,22 @@ export function CoachingStudio({
   onBackToLauncher,
   onSaveSession,
 }: CoachingStudioProps) {
-  const suggestions =
-    SUBJECT_TOPICS_BY_CHILD[child.id] ??
-    SUBJECT_TOPICS_BY_CHILD.epiphany;
+  const suggestions = getSubjectSuggestionsForChild(child);
 
   const [selectedSubject, setSelectedSubject] = useState(suggestions[0].subject);
   const [selectedTopic, setSelectedTopic] = useState(suggestions[0].topics[0]);
   const [customTopic, setCustomTopic] = useState('');
   const [speechMode, setSpeechMode] = useState<SpeechMode>(child.speechMode);
   const [coachingLanguage, setCoachingLanguage] = useState<CoachingLanguage>('english');
+  const [isMasteryCheck, setIsMasteryCheck] = useState(false);
+  const [curatedQuestionIdx, setCuratedQuestionIdx] = useState(0);
 
   const [sessionStarted, setSessionStarted] = useState(false);
   const [studioState, setStudioState] = useState<StudioState>('idle');
   const [messages, setMessages] = useState<TutorTurnMessage[]>([]);
   const [sessionStars, setSessionStars] = useState(0);
+  const [masteryPassed, setMasteryPassed] = useState(0);
+  const [masteryTotal, setMasteryTotal] = useState(0);
   const [textDraft, setTextDraft] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
@@ -117,6 +138,9 @@ export function CoachingStudio({
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const knownBadgesRef = useRef<string[]>(child.earnedBadges ?? []);
   const sessionStarsRef = useRef(0);
+  const masteryPassedRef = useRef(0);
+  const masteryTotalRef = useRef(0);
+  const masteryScoreSumRef = useRef(0);
   const childTurnsCountRef = useRef(0);
   const selectedSubjectRef = useRef(selectedSubject);
   const coachingLanguageRef = useRef(coachingLanguage);
@@ -154,8 +178,7 @@ export function CoachingStudio({
   // Reset studio when switching child
   useEffect(() => {
     cleanupAllAudioAndSocket();
-    const first =
-      (SUBJECT_TOPICS_BY_CHILD[child.id] ?? SUBJECT_TOPICS_BY_CHILD.epiphany)[0];
+    const first = getSubjectSuggestionsForChild(child)[0];
     setSelectedSubject(first.subject);
     setSelectedTopic(first.topics[0]);
     setSpeechMode(child.speechMode);
@@ -169,8 +192,15 @@ export function CoachingStudio({
     setUnlockedBadgesBanner([]);
     knownBadgesRef.current = child.earnedBadges ?? [];
     sessionStarsRef.current = 0;
+    masteryPassedRef.current = 0;
+    masteryTotalRef.current = 0;
+    masteryScoreSumRef.current = 0;
     childTurnsCountRef.current = 0;
     setSessionStars(0);
+    setMasteryPassed(0);
+    setMasteryTotal(0);
+    setIsMasteryCheck(false);
+    setCuratedQuestionIdx(0);
     setSavedSummary(null);
     setErrorMsg(null);
     setStageCard({
@@ -332,9 +362,13 @@ export function CoachingStudio({
     setStudioState('speaking');
 
     try {
+      const idToken = await getAuthIdToken();
       const res = await fetch('/api/tutor/speak-stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           text,
           readingSpeed: child.readingSpeed,
@@ -394,14 +428,22 @@ export function CoachingStudio({
     }
 
     try {
+      const idToken = await getAuthIdToken();
+      const childLevelBand = inferLevelBandFromChild(child);
+      const activeUnit = findCurriculumUnit(selectedSubject, selectedTopic, childLevelBand);
       const res = await fetch('/api/tutor/respond-stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           child,
           subject: selectedSubject,
           topic: selectedTopic,
           coachingLanguage,
+          curriculumUnit: activeUnit,
+          isMasteryCheck,
           history: nextMessages,
           studentInput,
           audioBase64: audioPayload?.audioBase64,
@@ -444,6 +486,15 @@ export function CoachingStudio({
             sessionStarsRef.current += 1;
             setSessionStars(sessionStarsRef.current);
           }
+          if (data.masteryCheck?.assessed) {
+            masteryTotalRef.current += 1;
+            masteryScoreSumRef.current += data.masteryCheck.score;
+            if (data.masteryCheck.objectiveMet) {
+              masteryPassedRef.current += 1;
+            }
+            setMasteryTotal(masteryTotalRef.current);
+            setMasteryPassed(masteryPassedRef.current);
+          }
 
           const coachEntry: TutorTurnMessage = {
             id: `m_${Date.now()}_t`,
@@ -451,6 +502,7 @@ export function CoachingStudio({
             text: data.coachReply,
             feedbackTone: data.feedbackTone,
             feedbackLabel: data.feedbackLabel,
+            masteryCheck: data.masteryCheck,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           };
           setMessages((prev) => [...prev, coachEntry]);
@@ -568,6 +620,7 @@ export function CoachingStudio({
     setStudioState('thinking');
 
     try {
+      const idToken = await getAuthIdToken();
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -599,13 +652,18 @@ export function CoachingStudio({
       };
 
       ws.onopen = () => {
+        const band = inferLevelBandFromChild(child);
+        const unit = findCurriculumUnit(selectedSubject, selectedTopic, band);
         ws.send(
           JSON.stringify({
             type: 'init',
+            idToken,
             child,
             subject: selectedSubject,
             topic: selectedTopic,
             coachingLanguage,
+            curriculumUnit: unit,
+            isMasteryCheck,
           })
         );
       };
@@ -789,8 +847,39 @@ export function CoachingStudio({
     childTurnsCountRef.current = 0;
     sessionStarsRef.current = 0;
     setSessionStars(0);
+    setCuratedQuestionIdx(0);
     setSessionStarted(false);
     setSavedSummary(null);
+  }
+
+  function handleLoadCuratedQuestion() {
+    if (!activeCurriculumUnit || activeCurriculumUnit.assessmentQuestions.length === 0) return;
+    const questions = activeCurriculumUnit.assessmentQuestions;
+    const q = questions[curatedQuestionIdx % questions.length];
+    setCuratedQuestionIdx((prev) => prev + 1);
+    setIsMasteryCheck(true);
+    setSessionStarted(true);
+    setStageCard({
+      title: `${activeCurriculumUnit.topic} (${activeCurriculumUnit.term})`,
+      promptDisplay: q.prompt,
+      visualHint: activeCurriculumUnit.lessonContent.overview,
+      choices: q.choices,
+      stepLabel: `Curated Mastery Check ${(curatedQuestionIdx % questions.length) + 1}/${questions.length}`,
+    });
+  }
+
+  function handleTakeABreath() {
+    cleanupAllAudioAndSocket();
+    setStudioState('idle');
+    setErrorMsg(null);
+    setStageCard((prev) => ({
+      title: 'Calm Break · Zero Penalty',
+      promptDisplay: `Take a quiet breath, ${child.name}. Whenever you are ready, we can continue or skip to another topic.`,
+      visualHint:
+        'Your effort stars and progress are completely safe. Tap any choice, speak, or switch subjects anytime.',
+      choices: prev.choices,
+      stepLabel: 'Pause & Breathe',
+    }));
   }
 
   async function handleFinishAndSave() {
@@ -800,9 +889,13 @@ export function CoachingStudio({
     setErrorMsg(null);
 
     try {
+      const idToken = await getAuthIdToken();
       const sumRes = await fetch('/api/tutor/summarize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           child,
           subject: selectedSubject,
@@ -831,6 +924,21 @@ export function CoachingStudio({
         overrideStars: starsAwarded,
       });
 
+      const levelBand = inferLevelBandFromChild(child);
+      const matchedUnit = findCurriculumUnit(selectedSubject, selectedTopic, levelBand);
+      const totalChecks = masteryTotalRef.current;
+      const passedChecks = masteryPassedRef.current;
+      const avgScore =
+        totalChecks > 0 ? Math.round(masteryScoreSumRef.current / totalChecks) : undefined;
+      const computedMasteryStatus: MasteryStatus =
+        totalChecks === 0
+          ? 'not_assessed'
+          : (avgScore ?? 0) >= (matchedUnit?.masteryPassThreshold ?? 80) && passedChecks >= 1
+            ? (avgScore ?? 0) >= 90 && passedChecks >= 2
+              ? 'mastered'
+              : 'proficient'
+            : 'developing';
+
       const saved = await onSaveSession({
         child,
         subject: selectedSubject,
@@ -839,6 +947,15 @@ export function CoachingStudio({
         mode: speechMode,
         turnsCount: messages.length,
         starsAwarded,
+        effortStars: sessionStars,
+        curriculumUnitId: matchedUnit?.id,
+        curriculumVersion: CURRICULUM_CATALOG_VERSION,
+        curriculumSource: CURRICULUM_SOURCE,
+        levelBand,
+        masteryStatus: computedMasteryStatus,
+        ...(typeof avgScore === 'number' ? { masteryScore: avgScore } : {}),
+        assessmentPassedCount: passedChecks,
+        assessmentTotalCount: totalChecks,
         highlightSummary,
         nextStepTip,
         earnedBadges: finalBadgeIds,
@@ -854,8 +971,14 @@ export function CoachingStudio({
 
   const latestCoachMessage = [...messages].reverse().find((m) => m.speaker === 'coach');
   const isHighVisual = child.visualSupportLevel === 'high_visual';
+  const childLevelBand = inferLevelBandFromChild(child);
+  const activeCurriculumUnit = findCurriculumUnit(selectedSubject, selectedTopic, childLevelBand);
+  const bandCatalogUnits = getCatalogUnitsForBand(childLevelBand);
   const currentSubjectTopics =
-    suggestions.find((s) => s.subject === selectedSubject)?.topics ?? suggestions[0].topics;
+    suggestions.find((s) => s.subject === selectedSubject)?.topics ??
+    bandCatalogUnits.filter((u) => u.subject === selectedSubject).map((u) => u.topic);
+  const resolvedTopics =
+    currentSubjectTopics.length > 0 ? currentSubjectTopics : suggestions[0].topics;
 
   const stateBadge =
     studioState === 'listening'
@@ -1062,26 +1185,92 @@ export function CoachingStudio({
           </form>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <span className="text-xs font-medium text-slate-500 mr-1">Lesson focus:</span>
-          {currentSubjectTopics.map((topic) => (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500 mr-1">Lesson focus:</span>
+            {resolvedTopics.map((topic) => (
+              <button
+                key={topic}
+                type="button"
+                onClick={() => {
+                  setSelectedTopic(topic);
+                  setSavedSummary(null);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedTopic === topic
+                    ? 'border-sky-600 bg-sky-50 text-sky-900 font-semibold'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                }`}
+              >
+                {topic}
+              </button>
+            ))}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Session focus mode"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
+          >
             <button
-              key={topic}
               type="button"
-              onClick={() => {
-                setSelectedTopic(topic);
-                setSavedSummary(null);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedTopic === topic
-                  ? 'border-sky-600 bg-sky-50 text-sky-900 font-semibold'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+              onClick={() => setIsMasteryCheck(false)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                !isMasteryCheck
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {topic}
+              Guided Practice
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setIsMasteryCheck(true)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isMasteryCheck
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Mastery Check
+            </button>
+          </div>
         </div>
+
+        {activeCurriculumUnit && (
+          <div className="bg-[#FAFBFD] border border-slate-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold text-slate-800">
+                Objective: {activeCurriculumUnit.objectives[0]}
+              </div>
+              <p className="text-slate-500">
+                {activeCurriculumUnit.levelLabel} <span aria-hidden="true">·</span>{' '}
+                {activeCurriculumUnit.term} <span aria-hidden="true">·</span>{' '}
+                {activeCurriculumUnit.subtopics.slice(0, 2).join(' · ')}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {activeCurriculumUnit.nerdcReference} <span aria-hidden="true">·</span> v
+                {CURRICULUM_CATALOG_VERSION}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeCurriculumUnit.assessmentQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleLoadCuratedQuestion}
+                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Load Curated Check Question
+                </button>
+              )}
+              <span className="text-[11px] font-medium text-indigo-700">
+                {isMasteryCheck
+                  ? 'Assessment checks enabled'
+                  : 'Effort stars active · Mastery Check ready'}
+              </span>
+            </div>
+          </div>
+        )}
       </section>
 
       {unlockedBadgesBanner.length > 0 && (
@@ -1172,7 +1361,10 @@ export function CoachingStudio({
           </div>
 
           {/* Interactive Lesson Stage Card */}
-          <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div
+            aria-live="polite"
+            className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6"
+          >
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span className="font-semibold text-sky-700">{stageCard.stepLabel}</span>
               <span className="font-medium text-slate-600">{stageCard.title}</span>
@@ -1302,6 +1494,16 @@ export function CoachingStudio({
                 )}
               </>
             )}
+
+            {sessionStarted && (
+              <button
+                type="button"
+                onClick={handleTakeABreath}
+                className="min-h-[54px] px-4 py-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold rounded-2xl transition-colors cursor-pointer"
+              >
+                Skip / Take a Breath
+              </button>
+            )}
           </div>
         </section>
 
@@ -1311,13 +1513,23 @@ export function CoachingStudio({
             <h3 className="font-display text-base font-semibold text-slate-900">
               Coach &amp; {child.name} Dialogue
             </h3>
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 font-mono-num">
-              <Star className="w-4 h-4 text-amber-500" aria-hidden="true" />
-              {sessionStars} earned today
-            </span>
+            <div className="flex items-center gap-3 text-xs font-semibold font-mono-num">
+              <span className="inline-flex items-center gap-1 text-slate-700" title="Effort stars celebrate participation">
+                <Star className="w-4 h-4 text-amber-500" aria-hidden="true" />
+                {sessionStars} effort
+              </span>
+              {masteryTotal > 0 && (
+                <span className="text-indigo-700" title="Verified mastery checks passed">
+                  {masteryPassed}/{masteryTotal} mastery
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
+          <div
+            aria-live="polite"
+            className="flex-1 overflow-y-auto py-4 space-y-4 pr-1"
+          >
             {messages.length === 0 &&
             !liveChildCaption &&
             !liveCoachCaption &&
@@ -1327,8 +1539,8 @@ export function CoachingStudio({
                   Coach Sunny is ready for {child.name}.
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed max-w-xs">
-                  {child.name === 'Paracleta'
-                    ? 'Patient Voice mode gives Paracleta unlimited time to speak at her own comfortable rhythm.'
+                  {child.speechMode === 'patient_turn'
+                    ? `Patient Voice mode gives ${child.name} unlimited time to speak at a comfortable rhythm.`
                     : 'Tap Start Lesson to hear Coach Sunny greet and guide your session.'}
                 </p>
               </div>

@@ -1,50 +1,80 @@
-import { ChildProfile, CoachingLanguage } from '../src/types';
+import { ChildProfile as ChildType, CoachingLanguage as LangType } from '../src/types';
+import { CurriculumUnitContext } from './providers/types';
 
-export function buildCoachSystemInstruction(
-  child: ChildProfile,
-  subject: string,
-  topic: string,
-  isLiveVoice: boolean,
-  coachingLanguage: CoachingLanguage = 'english'
-): string {
-  const isParacleta =
-    child.name.toLowerCase().includes('paracleta') ||
-    child.primaryLevel.toLowerCase().includes('adaptive');
-  const isGentle = isParacleta || child.readingSpeed === 'gentle';
-  const isToddler = child.age <= 4;
+export interface CoachInstructionParams {
+  child: ChildType;
+  subject: string;
+  topic: string;
+  isLiveVoice: boolean;
+  coachingLanguage?: LangType;
+  curriculumUnit?: CurriculumUnitContext | null;
+  isMasteryCheck?: boolean;
+}
 
-  const specialAccommodation = isParacleta
+function resolveBandGuidance(child: ChildType, unit?: CurriculumUnitContext | null): string {
+  const bandHint =
+    unit?.levelBand ??
+    (`${child.primaryLevel} ${child.gradeLevel}`.toLowerCase().includes('sss')
+      ? 'sss'
+      : `${child.primaryLevel} ${child.gradeLevel}`.toLowerCase().includes('jss')
+        ? 'jss'
+        : `${child.primaryLevel} ${child.gradeLevel}`.toLowerCase().includes('nursery') ||
+            child.age <= 4
+          ? 'nursery'
+          : 'primary');
+
+  if (bandHint === 'nursery') {
+    return `
+NURSERY / PRE-K STYLE (${child.primaryLevel} / ${child.gradeLevel}):
+- Speak playfully and warmly in 1 very short sentence plus 1 simple joyful question.
+- Focus on concrete everyday words, sounds, colors, shapes, and counting.`;
+  }
+  if (bandHint === 'jss') {
+    return `
+JUNIOR SECONDARY (JSS) STYLE (${child.primaryLevel} / ${child.gradeLevel}):
+- Use respectful, engaging coaching suited for JSS learners: emphasize clear reasoning, evidence, and algebraic/scientific steps.`;
+  }
+  if (bandHint === 'sss') {
+    return `
+SENIOR SECONDARY (SSS) STYLE (${child.primaryLevel} / ${child.gradeLevel}):
+- Use crisp, analytical, exam-ready coaching: challenge explanations, units, counterarguments, and independent synthesis without talking down.`;
+  }
+  if (child.age <= 6 || child.primaryLevel.toLowerCase().includes('primary 1')) {
+    return `
+EARLY PRIMARY LEVEL STYLE (${child.primaryLevel} / ${child.gradeLevel}):
+- Use cheerful, clear sentences, phonics connections, counting games, and playful praise.`;
+  }
+  return `
+PRIMARY LEVEL STYLE (${child.primaryLevel} / ${child.gradeLevel}):
+- Use clear examples, ask "why" and "how" follow-up questions, encourage multi-step reasoning, and build steady confidence.`;
+}
+
+export function buildCoachSystemInstruction(params: CoachInstructionParams): string {
+  const {
+    child,
+    subject,
+    topic,
+    isLiveVoice,
+    coachingLanguage = 'english',
+    curriculumUnit,
+    isMasteryCheck = false,
+  } = params;
+
+  const isUnhurriedAccommodated =
+    child.speechMode === 'patient_turn' ||
+    child.readingSpeed === 'gentle' ||
+    child.visualSupportLevel === 'high_visual';
+
+  const learningAccommodationBlock = isUnhurriedAccommodated
     ? `
-SPECIAL CARE FOR PARACLETA (CRITICAL):
-- Paracleta is 11 years old and was affected by jaundice, which makes her speech slower and schoolwork harder.
-- NEVER rush her, NEVER mention difficulty as a flaw, and NEVER quiz her rapidly.
-- Use warm, clear, everyday words in 1 to 2 very short sentences at a time.
-- Break every concept into tiny, encouraging steps. Give concrete examples and simple visual choices.
-- Always acknowledge what she tried—even partial answers—with specific warmth ("I love how you thought about that, Paracleta!") before gently guiding her to the next step.`
+LEARNING ACCOMMODATIONS (IMPORTANT):
+- Use an unhurried, reassuring rhythm. Never rush responses or quiz rapidly.
+- Keep sentences short, concrete, and clear (1 to 2 simple sentences at a time).
+- Break every concept into tiny, encouraging steps paired with simple visual choices.
+- Always acknowledge effort and partial thoughts warmly before gently guiding the next step.`
     : '';
 
-  const agePedagogy = isParacleta
-    ? ''
-    : isToddler
-      ? `
-AGE 3 NURSERY 1 / PRE-K STYLE:
-- Aondohemba is 3 years old and cannot read yet.
-- Speak playfully and warmly in 1 very short sentence plus 1 simple joyful question.
-- Focus on sounds, colors, shapes, counting 1 to 10, and animal friends.`
-      : child.age <= 6
-        ? `
-AGE 5 PRIMARY 1 / GRADE 1 STYLE:
-- Irene is 5 years old in Primary 1 (Grade 1).
-- Use cheerful, simple sentences, phonics sounds, counting games, and playful praise.`
-        : child.age <= 8
-          ? `
-AGE 7 PRIMARY 2 / GRADE 2 STYLE:
-- Assumpta is 7 years old in Primary 2 (Grade 2).
-- Use relatable mini-stories, clear examples, and encouraging check-in questions.`
-          : `
-AGE 9 PRIMARY 4 / GRADE 4 SECONDARY PREP STYLE:
-- Epiphany is 9 years old in Primary 4 (Grade 4) preparing to transition to secondary school.
-- Use clear, respectful coaching, ask "why" and "how" follow-up questions, encourage multi-step reasoning, and build exam confidence.`;
+  const levelPedagogy = resolveBandGuidance(child, curriculumUnit);
 
   const isFrench =
     coachingLanguage === 'french' ||
@@ -64,6 +94,24 @@ ACTIVE LANGUAGE CURRICULUM (${isFrench ? 'FRENCH' : 'SPANISH'}):
 - Celebrate every attempt at pronunciation—especially if ${child.name} speaks slowly or mixes English and ${isFrench ? 'French' : 'Spanish'}.`
       : '';
 
+  const curriculumObjectiveBlock = curriculumUnit
+    ? `
+CURRICULUM UNIT ALIGNMENT:
+- Level Band: ${curriculumUnit.levelLabel}
+- Target Objectives: ${curriculumUnit.objectives.join(' | ')}
+- Assessment Standard: ${curriculumUnit.assessmentCriteria}`
+    : '';
+
+  const masteryRuleBlock = isMasteryCheck
+    ? `
+MASTERY CHECK MODE (ACTIVE):
+- Effort stars praise participation, while masteryCheck records real comprehension evidence.
+- Ask focused check questions without giving away the answer inside the choices or hint.
+- Only mark masteryCheck.objectiveMet=true when ${child.name} genuinely demonstrates the objective.`
+    : `
+GUIDED PRACTICE MODE:
+- Celebrate participation and effort with earnedStar, while keeping masteryCheck.assessed=false unless the student completes a clear check.`;
+
   const liveBoardRule = isLiveVoice
     ? `
 INTERACTIVE BOARD RULE:
@@ -75,16 +123,18 @@ You are coaching ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${chil
 Current Subject: ${subject}
 Current Topic: ${topic}
 Coaching Language Mode: ${isFrench ? 'French Language Learning' : isSpanish ? 'Spanish Language Learning' : 'English'}
-Parent Guidance Note: ${child.parentGuidanceNote || 'Be warm, encouraging, and interactive.'}
-Last Session Summary: ${child.lastTopicSummary || 'Starting fresh today.'}
+Educational Accommodations & Notes: ${child.parentGuidanceNote || 'Be warm, encouraging, and interactive.'}
+Recent Focus: ${child.lastTopicSummary || 'Starting fresh today.'}
 
 CORE TEACHING RHYTHM (FOLLOW EVERY TURN):
 1. Address ${child.name} naturally by name and warmly acknowledge their response or greeting first.
-2. Keep every spoken reply crisp and conversational (1 to 3 short sentences, under 45 words total${isGentle ? ', calm and unhurried' : ''}).
+2. Keep every spoken reply crisp and conversational (1 to 3 short sentences, under 45 words total${isUnhurriedAccommodated ? ', calm and unhurried' : ''}).
 3. Ask ONE clear interactive question so ${child.name} can reply right away.
 4. Never use markdown symbols, bullet lists, or asterisks in your spoken reply—write natural spoken English${isFrench ? ' with French phrases' : isSpanish ? ' with Spanish phrases' : ''} that sounds warm when read aloud.
-${specialAccommodation}
-${agePedagogy}
+${learningAccommodationBlock}
+${levelPedagogy}
+${curriculumObjectiveBlock}
+${masteryRuleBlock}
 ${languageCoachingRule}
 ${liveBoardRule}`.trim();
 }

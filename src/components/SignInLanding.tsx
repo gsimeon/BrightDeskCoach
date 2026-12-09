@@ -1,5 +1,5 @@
 import { Mic, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
-import { STARTER_CHILDREN_SEED } from '../data/curriculum';
+import { DEMO_CHILDREN_SEED } from '../data/curriculum';
 import { ChildAvatar } from './ChildAvatar';
 
 interface SignInLandingProps {
@@ -15,15 +15,15 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-8 sm:p-10 flex flex-col justify-between space-y-8">
           <div className="space-y-4">
             <div className="text-xs font-semibold text-sky-700 tracking-wide">
-              Personal AI Family Tutor <span aria-hidden="true">·</span> Nursery 1 to Primary 4 / Grade 4
+              Personal AI Family Tutor <span aria-hidden="true">·</span> Nursery through Senior Secondary (SSS)
             </div>
             <h1 className="font-display text-3xl sm:text-5xl font-bold text-slate-900 tracking-tight leading-tight text-balance">
-              One warm coach, tailored to all five of your children.
+              One warm coach, tailored to every learner in your family.
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-xl">
               Coach Sunny greets each child by name, speaks aloud clearly, listens with unlimited
-              patience for slower speakers, and grows with every sibling from Nursery 1 through
-              secondary school readiness.
+              patience for slower speakers, and adapts across Nursery, Primary, JSS, SSS, and
+              world languages.
             </p>
           </div>
 
@@ -56,7 +56,7 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
-                Cloud Synced Progress
+                Parent-Controlled Onboarding
               </span>
             </div>
           </div>
@@ -68,7 +68,7 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
             <div className="space-y-1">
               <h2 className="font-display text-xl font-bold text-slate-900">Meet Coach Sunny</h2>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Patient, encouraging, and ready with Primary &amp; Grade level lessons.
+                Patient, encouraging, and ready for each learner profile you create.
               </p>
             </div>
           </div>
@@ -76,10 +76,10 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
           <div className="space-y-3 pt-4 border-t border-slate-100">
             <div className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-              Pre-configured Sibling Profiles Included
+              Example Learning Tracks (Add Your Own Children After Sign-In)
             </div>
             <div className="space-y-2.5">
-              {STARTER_CHILDREN_SEED.map((c) => (
+              {DEMO_CHILDREN_SEED.map((c) => (
                 <div
                   key={c.id}
                   className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 last:border-b-0"
@@ -87,10 +87,11 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
                   <div className="flex items-center gap-3 min-w-0">
                     <ChildAvatar avatarKey={c.avatarKey} name={c.name} className="w-9 h-9" />
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">{c.name}</div>
+                      <div className="text-sm font-semibold text-slate-900 truncate">
+                        {c.learningTrack}
+                      </div>
                       <div className="text-xs text-slate-500 truncate">
-                        Age <span className="font-mono-num">{c.age}</span> · {c.primaryLevel} ·{' '}
-                        {c.gradeLevel}
+                        {c.primaryLevel} · {c.gradeLevel}
                       </div>
                     </div>
                   </div>

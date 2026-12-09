@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   User,
@@ -22,14 +23,18 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { STARTER_CHILDREN_SEED } from '../data/curriculum';
+import { DEMO_CHILDREN_SEED, getSubjectSuggestionsForChild } from '../data/curriculum';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
   CurriculumLabelMode,
   FamilyProfile,
+  LevelBand,
+  MasteryStatus,
+  ReadingSpeed,
   SpeechMode,
+  VisualSupportLevel,
 } from '../types';
 
 const app = initializeApp(firebaseConfig);
@@ -111,8 +116,74 @@ export async function signInParentWithGoogle(): Promise<User> {
   return credential.user;
 }
 
+export async function reauthenticateParentWithGoogle(): Promise<void> {
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('Parent must be signed in first.');
+  }
+  await reauthenticateWithPopup(current, googleProvider);
+}
+
+export async function getAuthIdToken(): Promise<string> {
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('Please sign in as a parent to continue.');
+  }
+  return current.getIdToken();
+}
+
 export async function signOutParent(): Promise<void> {
   await signOut(auth);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function hashParentPin(pin: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const enc = new TextEncoder().encode(pin.trim());
+  const keyMaterial = await crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveBits']);
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `${bytesToHex(salt)}:${bytesToHex(new Uint8Array(derived))}`;
+}
+
+export async function verifyParentPin(pin: string, storedHash: string): Promise<boolean> {
+  const [saltHex, expectedHex] = storedHash.split(':');
+  if (!saltHex || !expectedHex) return false;
+  const salt = hexToBytes(saltHex);
+  const expected = hexToBytes(expectedHex);
+  const enc = new TextEncoder().encode(pin.trim());
+  const keyMaterial = await crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveBits']);
+  const derived = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: salt.buffer as ArrayBuffer, iterations: 100000, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    )
+  );
+  if (derived.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < derived.length; i++) {
+    diff |= derived[i] ^ expected[i];
+  }
+  return diff === 0;
 }
 
 function clampStr(val: string, max: number, fallback = ''): string {
@@ -187,54 +258,146 @@ export async function ensureFamilyAndStarterChildren(
     handleFirestoreError(error, OperationType.LIST, childrenCollectionPath);
   }
 
-  if (existingChildren.length === 0 && !familyData.seededStarterProfiles) {
-    const batch = writeBatch(db);
-    const created: ChildProfile[] = [];
-
-    for (const seed of STARTER_CHILDREN_SEED) {
-      const childRef = doc(db, 'families', uid, 'children', seed.id);
-      const docPayload = {
-        ownerId: uid,
-        name: clampStr(seed.name, 50, 'Child'),
-        age: Math.min(18, Math.max(2, Math.round(seed.age))),
-        primaryLevel: clampStr(seed.primaryLevel, 40, 'Primary 1'),
-        gradeLevel: clampStr(seed.gradeLevel, 40, 'Grade 1'),
-        learningTrack: clampStr(seed.learningTrack, 80, 'Personal Growth'),
-        speechMode: seed.speechMode,
-        pauseToleranceMs: seed.pauseToleranceMs,
-        readingSpeed: seed.readingSpeed,
-        visualSupportLevel: seed.visualSupportLevel,
-        avatarKey: clampStr(seed.avatarKey, 40, 'paracleta'),
-        favoriteSubjects: seed.favoriteSubjects.slice(0, 8).map((s) => clampStr(s, 60, 'Reading')),
-        parentGuidanceNote: clampStr(seed.parentGuidanceNote, 500, ''),
-        lastTopicSummary: clampStr(seed.lastTopicSummary, 400, ''),
-        starsEarned: 0,
-        sessionsCompleted: 0,
-        earnedBadges: [],
-        sortOrder: seed.sortOrder,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      batch.set(childRef, docPayload);
-      created.push({ ...seed, earnedBadges: [], ownerId: uid });
-    }
-
-    batch.update(familyRef, {
-      seededStarterProfiles: true,
-      updatedAt: serverTimestamp(),
-    });
-
-    try {
-      await batch.commit();
-      existingChildren = created;
-      familyData = { ...familyData, seededStarterProfiles: true };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, childrenCollectionPath);
-    }
-  }
-
   existingChildren.sort((a, b) => a.sortOrder - b.sortOrder);
   return { family: familyData, children: existingChildren };
+}
+
+export interface CreateChildInput {
+  name: string;
+  age: number;
+  primaryLevel: string;
+  gradeLevel: string;
+  learningTrack: string;
+  speechMode: SpeechMode;
+  readingSpeed: ReadingSpeed;
+  visualSupportLevel: VisualSupportLevel;
+  avatarKey: string;
+  parentGuidanceNote: string;
+  sortOrder: number;
+}
+
+export async function createChildProfile(
+  uid: string,
+  input: CreateChildInput
+): Promise<ChildProfile> {
+  const cleanName = clampStr(input.name, 50, 'Learner');
+  const childId = sanitizeId(
+    `learner_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'child'}_${Date.now()}`
+  );
+  const path = `families/${uid}/children/${childId}`;
+
+  const safeAge = Math.min(18, Math.max(2, Math.round(input.age || 6)));
+  const safePrimary = clampStr(input.primaryLevel, 40, 'Primary 1');
+  const safeGrade = clampStr(input.gradeLevel, 40, 'Grade 1');
+  const derivedSubjects = getSubjectSuggestionsForChild({
+    id: childId,
+    primaryLevel: safePrimary,
+    gradeLevel: safeGrade,
+    age: safeAge,
+  })
+    .slice(0, 8)
+    .map((s) => clampStr(s.subject, 60, 'Reading'));
+
+  const childData: ChildProfile = {
+    id: childId,
+    ownerId: uid,
+    name: cleanName,
+    age: safeAge,
+    primaryLevel: safePrimary,
+    gradeLevel: safeGrade,
+    learningTrack: clampStr(input.learningTrack, 80, `${safePrimary} Core Path`),
+    speechMode: input.speechMode,
+    pauseToleranceMs: input.speechMode === 'patient_turn' ? 5000 : 2500,
+    readingSpeed: input.readingSpeed,
+    visualSupportLevel: input.visualSupportLevel,
+    avatarKey: clampStr(input.avatarKey, 40, 'paracleta'),
+    favoriteSubjects: derivedSubjects.length > 0 ? derivedSubjects : ['Reading', 'Mathematics'],
+    parentGuidanceNote: clampStr(
+      input.parentGuidanceNote,
+      500,
+      'Encourage step-by-step reasoning, visual clarity, and effort-first confidence.'
+    ),
+    lastTopicSummary: `Ready to start learning at ${safePrimary} (${safeGrade}) with Coach Sunny.`,
+    starsEarned: 0,
+    sessionsCompleted: 0,
+    earnedBadges: [],
+    sortOrder: Math.min(50, Math.max(0, Math.round(input.sortOrder))),
+  };
+
+  try {
+    await setDoc(doc(db, 'families', uid, 'children', childId), {
+      ownerId: childData.ownerId,
+      name: childData.name,
+      age: childData.age,
+      primaryLevel: childData.primaryLevel,
+      gradeLevel: childData.gradeLevel,
+      learningTrack: childData.learningTrack,
+      speechMode: childData.speechMode,
+      pauseToleranceMs: childData.pauseToleranceMs,
+      readingSpeed: childData.readingSpeed,
+      visualSupportLevel: childData.visualSupportLevel,
+      avatarKey: childData.avatarKey,
+      favoriteSubjects: childData.favoriteSubjects,
+      parentGuidanceNote: childData.parentGuidanceNote,
+      lastTopicSummary: childData.lastTopicSummary,
+      starsEarned: 0,
+      sessionsCompleted: 0,
+      earnedBadges: [],
+      sortOrder: childData.sortOrder,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return childData;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function seedDemoChildrenForFamily(uid: string): Promise<ChildProfile[]> {
+  const childrenCollectionPath = `families/${uid}/children`;
+  const batch = writeBatch(db);
+  const created: ChildProfile[] = [];
+
+  for (const seed of DEMO_CHILDREN_SEED) {
+    const childRef = doc(db, 'families', uid, 'children', seed.id);
+    const docPayload = {
+      ownerId: uid,
+      name: clampStr(seed.name, 50, 'Demo Learner'),
+      age: Math.min(18, Math.max(2, Math.round(seed.age))),
+      primaryLevel: clampStr(seed.primaryLevel, 40, 'Primary 1'),
+      gradeLevel: clampStr(seed.gradeLevel, 40, 'Grade 1'),
+      learningTrack: clampStr(seed.learningTrack, 80, 'Personal Growth'),
+      speechMode: seed.speechMode,
+      pauseToleranceMs: seed.pauseToleranceMs,
+      readingSpeed: seed.readingSpeed,
+      visualSupportLevel: seed.visualSupportLevel,
+      avatarKey: clampStr(seed.avatarKey, 40, 'paracleta'),
+      favoriteSubjects: seed.favoriteSubjects.slice(0, 8).map((s) => clampStr(s, 60, 'Reading')),
+      parentGuidanceNote: clampStr(seed.parentGuidanceNote, 500, ''),
+      lastTopicSummary: clampStr(seed.lastTopicSummary, 400, ''),
+      starsEarned: 0,
+      sessionsCompleted: 0,
+      earnedBadges: [],
+      sortOrder: seed.sortOrder,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(childRef, docPayload);
+    created.push({ ...seed, earnedBadges: [], ownerId: uid });
+  }
+
+  batch.update(doc(db, 'families', uid), {
+    seededStarterProfiles: true,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    created.sort((a, b) => a.sortOrder - b.sortOrder);
+    return created;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, childrenCollectionPath);
+  }
 }
 
 export async function loadFamilySessions(uid: string): Promise<CoachingSession[]> {
@@ -255,6 +418,24 @@ export async function loadFamilySessions(uid: string): Promise<CoachingSession[]
         rawLang === 'english' || rawLang === 'french' || rawLang === 'spanish'
           ? rawLang
           : undefined;
+      const rawBand = data.levelBand;
+      const levelBand: LevelBand | undefined =
+        rawBand === 'nursery' ||
+        rawBand === 'primary' ||
+        rawBand === 'jss' ||
+        rawBand === 'sss' ||
+        rawBand === 'adaptive'
+          ? rawBand
+          : undefined;
+      const rawMastery = data.masteryStatus;
+      const masteryStatus: MasteryStatus | undefined =
+        rawMastery === 'not_assessed' ||
+        rawMastery === 'developing' ||
+        rawMastery === 'proficient' ||
+        rawMastery === 'mastered'
+          ? rawMastery
+          : undefined;
+
       return {
         id: d.id,
         ownerId: String(data.ownerId ?? uid),
@@ -266,6 +447,25 @@ export async function loadFamilySessions(uid: string): Promise<CoachingSession[]
         mode: (data.mode as SpeechMode) ?? 'patient_turn',
         turnsCount: Number(data.turnsCount ?? 0),
         starsAwarded: Number(data.starsAwarded ?? 0),
+        ...(typeof data.effortStars === 'number' ? { effortStars: data.effortStars } : {}),
+        ...(typeof data.curriculumUnitId === 'string'
+          ? { curriculumUnitId: data.curriculumUnitId }
+          : {}),
+        ...(typeof data.curriculumVersion === 'string'
+          ? { curriculumVersion: data.curriculumVersion }
+          : {}),
+        ...(typeof data.curriculumSource === 'string'
+          ? { curriculumSource: data.curriculumSource }
+          : {}),
+        ...(levelBand ? { levelBand } : {}),
+        ...(masteryStatus ? { masteryStatus } : {}),
+        ...(typeof data.masteryScore === 'number' ? { masteryScore: data.masteryScore } : {}),
+        ...(typeof data.assessmentPassedCount === 'number'
+          ? { assessmentPassedCount: data.assessmentPassedCount }
+          : {}),
+        ...(typeof data.assessmentTotalCount === 'number'
+          ? { assessmentTotalCount: data.assessmentTotalCount }
+          : {}),
         highlightSummary: String(data.highlightSummary ?? ''),
         nextStepTip: String(data.nextStepTip ?? ''),
         createdAtIso,
@@ -292,6 +492,69 @@ export async function updateFamilyCurriculumMode(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveFamilyParentalConsent(uid: string): Promise<string> {
+  const path = `families/${uid}`;
+  const acceptedAt = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'families', uid), {
+      consentAccepted: true,
+      consentAcceptedAt: acceptedAt,
+      updatedAt: serverTimestamp(),
+    });
+    return acceptedAt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveFamilyParentPinHash(
+  uid: string,
+  parentPinHash: string
+): Promise<void> {
+  const path = `families/${uid}`;
+  try {
+    await updateDoc(doc(db, 'families', uid), {
+      parentPinHash: clampStr(parentPinHash, 160, ''),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function clearChildSessionHistory(
+  uid: string,
+  childId: string
+): Promise<void> {
+  const cleanChildId = sanitizeId(childId);
+  const path = `families/${uid}/sessions`;
+  try {
+    const q = query(
+      collection(db, 'families', uid, 'sessions'),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      const data = d.data() as { childId?: string };
+      if (data.childId === cleanChildId) {
+        batch.delete(d.ref);
+      }
+    }
+    batch.update(doc(db, 'families', uid, 'children', cleanChildId), {
+      lastTopicSummary: 'Cleared by parent — ready for a fresh start.',
+      starsEarned: 0,
+      sessionsCompleted: 0,
+      earnedBadges: [],
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -356,6 +619,15 @@ export async function saveCompletedCoachingSession(params: {
   mode: SpeechMode;
   turnsCount: number;
   starsAwarded: number;
+  effortStars?: number;
+  curriculumUnitId?: string;
+  curriculumVersion?: string;
+  curriculumSource?: string;
+  levelBand?: LevelBand;
+  masteryStatus?: MasteryStatus;
+  masteryScore?: number;
+  assessmentPassedCount?: number;
+  assessmentTotalCount?: number;
   highlightSummary: string;
   nextStepTip: string;
   earnedBadges?: string[];
@@ -369,6 +641,15 @@ export async function saveCompletedCoachingSession(params: {
     mode,
     turnsCount,
     starsAwarded,
+    effortStars,
+    curriculumUnitId,
+    curriculumVersion,
+    curriculumSource,
+    levelBand,
+    masteryStatus,
+    masteryScore,
+    assessmentPassedCount,
+    assessmentTotalCount,
     highlightSummary,
     nextStepTip,
     earnedBadges,
@@ -397,6 +678,33 @@ export async function saveCompletedCoachingSession(params: {
 
   if (coachingLanguage) {
     sessionPayload.coachingLanguage = coachingLanguage;
+  }
+  if (typeof effortStars === 'number') {
+    sessionPayload.effortStars = Math.min(50, Math.max(0, Math.round(effortStars)));
+  }
+  if (curriculumUnitId) {
+    sessionPayload.curriculumUnitId = clampStr(curriculumUnitId, 64, '');
+  }
+  if (curriculumVersion) {
+    sessionPayload.curriculumVersion = clampStr(curriculumVersion, 32, '');
+  }
+  if (curriculumSource) {
+    sessionPayload.curriculumSource = clampStr(curriculumSource, 140, '');
+  }
+  if (levelBand) {
+    sessionPayload.levelBand = levelBand;
+  }
+  if (masteryStatus) {
+    sessionPayload.masteryStatus = masteryStatus;
+  }
+  if (typeof masteryScore === 'number') {
+    sessionPayload.masteryScore = Math.min(100, Math.max(0, Math.round(masteryScore)));
+  }
+  if (typeof assessmentPassedCount === 'number') {
+    sessionPayload.assessmentPassedCount = Math.min(100, Math.max(0, Math.round(assessmentPassedCount)));
+  }
+  if (typeof assessmentTotalCount === 'number') {
+    sessionPayload.assessmentTotalCount = Math.min(100, Math.max(0, Math.round(assessmentTotalCount)));
   }
 
   const childUpdatePayload: Record<string, unknown> = {
@@ -433,6 +741,29 @@ export async function saveCompletedCoachingSession(params: {
     mode,
     turnsCount: safeTurns,
     starsAwarded: safeStars,
+    ...(typeof sessionPayload.effortStars === 'number'
+      ? { effortStars: sessionPayload.effortStars }
+      : {}),
+    ...(typeof sessionPayload.curriculumUnitId === 'string'
+      ? { curriculumUnitId: sessionPayload.curriculumUnitId }
+      : {}),
+    ...(typeof sessionPayload.curriculumVersion === 'string'
+      ? { curriculumVersion: sessionPayload.curriculumVersion }
+      : {}),
+    ...(typeof sessionPayload.curriculumSource === 'string'
+      ? { curriculumSource: sessionPayload.curriculumSource }
+      : {}),
+    ...(levelBand ? { levelBand } : {}),
+    ...(masteryStatus ? { masteryStatus } : {}),
+    ...(typeof sessionPayload.masteryScore === 'number'
+      ? { masteryScore: sessionPayload.masteryScore }
+      : {}),
+    ...(typeof sessionPayload.assessmentPassedCount === 'number'
+      ? { assessmentPassedCount: sessionPayload.assessmentPassedCount }
+      : {}),
+    ...(typeof sessionPayload.assessmentTotalCount === 'number'
+      ? { assessmentTotalCount: sessionPayload.assessmentTotalCount }
+      : {}),
     highlightSummary: safeSummary,
     nextStepTip: safeTip,
     createdAtIso: new Date().toISOString(),

@@ -1,4 +1,5 @@
 import { ChildProfile, CurriculumLabelMode } from '../types';
+import { getCatalogUnitsForBand, inferLevelBandFromChild } from './curriculumCatalog';
 
 export interface SubjectSuggestion {
   subject: string;
@@ -7,10 +8,18 @@ export interface SubjectSuggestion {
 
 export type StarterChildSeed = Omit<ChildProfile, 'ownerId' | 'createdAt' | 'updatedAt'>;
 
-export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
+export const AVATAR_PRESET_OPTIONS = [
+  { key: 'paracleta', label: 'Studio Portrait 1' },
+  { key: 'epiphany', label: 'Studio Portrait 2' },
+  { key: 'assumpta', label: 'Studio Portrait 3' },
+  { key: 'irene', label: 'Studio Portrait 4' },
+  { key: 'aondohemba', label: 'Studio Portrait 5' },
+] as const;
+
+export const DEMO_CHILDREN_SEED: StarterChildSeed[] = [
   {
-    id: 'paracleta',
-    name: 'Paracleta',
+    id: 'demo_adaptive',
+    name: 'Demo Learner (Adaptive)',
     age: 11,
     primaryLevel: 'Adaptive Path',
     gradeLevel: 'Personal Growth',
@@ -29,15 +38,15 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
       'Spanish Language',
     ],
     parentGuidanceNote:
-      'Affected by early jaundice; speaks slowly and needs calm, patient encouragement. Never rush, break ideas into tiny steps, give visual choice cards alongside voice, and celebrate effort.',
-    lastTopicSummary: 'Ready to begin her first gentle confidence session with Coach Sunny.',
+      'Sample profile: unhurried speaking rhythm, calm pacing, tiny step-by-step prompts, visual choice cards alongside voice, and effort-first encouragement.',
+    lastTopicSummary: 'Sample profile ready for a gentle confidence session with Coach Sunny.',
     starsEarned: 0,
     sessionsCompleted: 0,
     sortOrder: 0,
   },
   {
-    id: 'epiphany',
-    name: 'Epiphany',
+    id: 'demo_primary4',
+    name: 'Demo Learner (Primary 4)',
     age: 9,
     primaryLevel: 'Primary 4',
     gradeLevel: 'Grade 4',
@@ -56,15 +65,15 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
       'Spanish Language',
     ],
     parentGuidanceNote:
-      'Preparing to transition soon to secondary school. Challenge with why-questions, multi-step reasoning, and exam confidence.',
-    lastTopicSummary: 'Ready for Primary 4 / Grade 4 bridge challenges toward secondary school.',
+      'Sample profile: challenge with why-questions, multi-step reasoning, and secondary readiness.',
+    lastTopicSummary: 'Sample profile ready for Primary 4 / Grade 4 bridge challenges.',
     starsEarned: 0,
     sessionsCompleted: 0,
     sortOrder: 1,
   },
   {
-    id: 'assumpta',
-    name: 'Assumpta',
+    id: 'demo_primary2',
+    name: 'Demo Learner (Primary 2)',
     age: 7,
     primaryLevel: 'Primary 2',
     gradeLevel: 'Grade 2',
@@ -83,15 +92,15 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
       'Spanish Language',
     ],
     parentGuidanceNote:
-      'Enjoys interactive story problems, short reading questions, and warm encouragement.',
-    lastTopicSummary: 'Ready to explore Primary 2 / Grade 2 stories and number puzzles.',
+      'Sample profile: enjoys interactive story problems, short reading questions, and warm encouragement.',
+    lastTopicSummary: 'Sample profile ready for Primary 2 / Grade 2 stories and number puzzles.',
     starsEarned: 0,
     sessionsCompleted: 0,
     sortOrder: 2,
   },
   {
-    id: 'irene',
-    name: 'Irene',
+    id: 'demo_primary1',
+    name: 'Demo Learner (Primary 1)',
     age: 5,
     primaryLevel: 'Primary 1',
     gradeLevel: 'Grade 1',
@@ -110,15 +119,15 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
       'Spanish Language',
     ],
     parentGuidanceNote:
-      'Thrives on cheerful praise, simple one-step questions, and playful sound games.',
-    lastTopicSummary: 'Ready for Primary 1 / Grade 1 phonics and counting games.',
+      'Sample profile: thrives on cheerful praise, simple one-step questions, and playful sound games.',
+    lastTopicSummary: 'Sample profile ready for Primary 1 / Grade 1 phonics and counting games.',
     starsEarned: 0,
     sessionsCompleted: 0,
     sortOrder: 3,
   },
   {
-    id: 'aondohemba',
-    name: 'Aondohemba',
+    id: 'demo_nursery1',
+    name: 'Demo Learner (Nursery 1)',
     age: 3,
     primaryLevel: 'Nursery 1',
     gradeLevel: 'Pre-K',
@@ -137,8 +146,8 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
       'Spanish Language',
     ],
     parentGuidanceNote:
-      'Pre-reader in Nursery 1. Use big picture words, joyful animal/object prompts, and short one-sentence questions.',
-    lastTopicSummary: 'Ready for Nursery 1 / Pre-K colors, shapes, and counting play.',
+      'Sample profile: pre-reader using big picture words, joyful animal/object prompts, and short one-sentence questions.',
+    lastTopicSummary: 'Sample profile ready for Nursery 1 / Pre-K colors, shapes, and counting play.',
     starsEarned: 0,
     sessionsCompleted: 0,
     sortOrder: 4,
@@ -146,7 +155,7 @@ export const STARTER_CHILDREN_SEED: StarterChildSeed[] = [
 ];
 
 export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
-  paracleta: [
+  demo_adaptive: [
     {
       subject: 'Everyday Words & Reading',
       topics: ['Building Simple Sentences', 'Understanding Short Stories', 'Everyday Polite Phrases'],
@@ -166,7 +175,7 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'French Language',
       topics: [
-        'Gentle French Greetings (Bonjour, Merci)',
+        'Bonjour & Everyday French Greetings',
         'Everyday French Words & Colors',
         'Counting 1 to 10 in French',
       ],
@@ -174,13 +183,13 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'Spanish Language',
       topics: [
-        'Gentle Spanish Greetings (Hola, Gracias)',
+        'Hola & Everyday Spanish Greetings',
         'Everyday Spanish Words & Colors',
         'Counting 1 to 10 in Spanish',
       ],
     },
   ],
-  epiphany: [
+  demo_primary4: [
     {
       subject: 'Word Problems & Fractions',
       topics: ['Fractions in Real Life', 'Multi-Step Word Problems', 'Factors, Multiples & Ratios'],
@@ -200,7 +209,7 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'French Language',
       topics: [
-        'French Introductions & Polite Conversation',
+        'Bonjour & Everyday French Greetings',
         'French Numbers, Days & Classroom Words',
         'Building Short French Sentences',
       ],
@@ -208,13 +217,13 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'Spanish Language',
       topics: [
-        'Spanish Introductions & Polite Conversation',
+        'Hola & Everyday Spanish Greetings',
         'Spanish Numbers, Days & Classroom Words',
         'Building Short Spanish Sentences',
       ],
     },
   ],
-  assumpta: [
+  demo_primary2: [
     {
       subject: 'Story Math & Multiplication',
       topics: ['Skip Counting & Times Tables', 'Two-Digit Addition & Borrowing', 'Sharing Equally (Early Division)'],
@@ -234,7 +243,7 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'French Language',
       topics: [
-        'Bonjour! French Greetings & Family Words',
+        'Bonjour & Everyday French Greetings',
         'French Colors, Animals & Numbers',
         'Fun French Mini-Dialogues',
       ],
@@ -242,13 +251,13 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'Spanish Language',
       topics: [
-        'Hola! Spanish Greetings & Family Words',
+        'Hola & Everyday Spanish Greetings',
         'Spanish Colors, Animals & Numbers',
         'Fun Spanish Mini-Dialogues',
       ],
     },
   ],
-  irene: [
+  demo_primary1: [
     {
       subject: 'Phonics & Sight Words',
       topics: ['Short Vowel Sounds (a, e, i)', 'Blending Three-Letter Words', 'Everyday Sight Words'],
@@ -268,7 +277,7 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'French Language',
       topics: [
-        'Bonjour & Merci Play Words',
+        'Bonjour & Everyday French Greetings',
         'French Colors & Animal Friends',
         'Counting 1 to 10 in French',
       ],
@@ -276,13 +285,13 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'Spanish Language',
       topics: [
-        'Hola & Gracias Play Words',
+        'Hola & Everyday Spanish Greetings',
         'Spanish Colors & Animal Friends',
         'Counting 1 to 10 in Spanish',
       ],
     },
   ],
-  aondohemba: [
+  demo_nursery1: [
     {
       subject: 'Colors & Shapes',
       topics: ['Red, Blue, Yellow & Green', 'Circles, Squares & Stars', 'Find the Matching Color'],
@@ -302,7 +311,7 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'French Language',
       topics: [
-        'Say Bonjour & Merci!',
+        'Bonjour & Everyday French Greetings',
         'French Color & Animal Words',
         'Count Un, Deux, Trois!',
       ],
@@ -310,13 +319,45 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
     {
       subject: 'Spanish Language',
       topics: [
-        'Say Hola & Gracias!',
+        'Hola & Everyday Spanish Greetings',
         'Spanish Color & Animal Words',
         'Count Uno, Dos, Tres!',
       ],
     },
   ],
 };
+
+export function getSubjectSuggestionsForChild(
+  child: Pick<ChildProfile, 'id' | 'primaryLevel' | 'gradeLevel' | 'age'>
+): SubjectSuggestion[] {
+  if (SUBJECT_TOPICS_BY_CHILD[child.id]) {
+    return SUBJECT_TOPICS_BY_CHILD[child.id];
+  }
+
+  const band = inferLevelBandFromChild(child);
+  const units = getCatalogUnitsForBand(band);
+  const grouped = new Map<string, string[]>();
+
+  for (const unit of units) {
+    const existing = grouped.get(unit.subject) ?? [];
+    if (!existing.includes(unit.topic)) {
+      existing.push(unit.topic);
+    }
+    for (const sub of unit.subtopics) {
+      if (existing.length < 3 && !existing.includes(sub)) {
+        existing.push(sub);
+      }
+    }
+    grouped.set(unit.subject, existing);
+  }
+
+  const suggestions: SubjectSuggestion[] = [];
+  for (const [subject, topics] of grouped.entries()) {
+    suggestions.push({ subject, topics });
+  }
+
+  return suggestions.length > 0 ? suggestions : SUBJECT_TOPICS_BY_CHILD.demo_primary1;
+}
 
 export function formatClassLevel(
   child: Pick<ChildProfile, 'primaryLevel' | 'gradeLevel'>,

@@ -1,3 +1,5 @@
+import { PWAInstallButton } from './PWAInstallButton';
+
 export type AppView = 'launcher' | 'studio' | 'parent';
 
 interface StudioTopBarProps {
@@ -74,8 +76,9 @@ export function StudioTopBar({
           <div className="hidden md:block" />
         )}
 
-        {/* Zone 3: Single primary action */}
-        <div className="shrink-0">
+        {/* Zone 3: Install & primary action */}
+        <div className="shrink-0 flex items-center gap-2.5">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onAuthAction}

@@ -48,6 +48,9 @@ service cloud.firestore {
           'email',
           'curriculumLabelMode',
           'seededStarterProfiles',
+          'consentAccepted',
+          'consentAcceptedAt',
+          'parentPinHash',
           'createdAt',
           'updatedAt'
         ])
@@ -61,6 +64,9 @@ service cloud.firestore {
         && data.email.size() <= 160
         && data.curriculumLabelMode in ['dual', 'primary', 'grade']
         && data.seededStarterProfiles is bool
+        && (!('consentAccepted' in data) || data.consentAccepted is bool)
+        && (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is string && data.consentAcceptedAt.size() <= 40))
+        && (!('parentPinHash' in data) || (data.parentPinHash is string && data.parentPinHash.size() <= 160))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -164,6 +170,15 @@ service cloud.firestore {
           'mode',
           'turnsCount',
           'starsAwarded',
+          'effortStars',
+          'curriculumUnitId',
+          'curriculumVersion',
+          'curriculumSource',
+          'levelBand',
+          'masteryStatus',
+          'masteryScore',
+          'assessmentPassedCount',
+          'assessmentTotalCount',
           'highlightSummary',
           'nextStepTip',
           'createdAt'
@@ -178,6 +193,15 @@ service cloud.firestore {
         && data.mode in ['patient_turn', 'live_conversation']
         && data.turnsCount is int && data.turnsCount >= 0 && data.turnsCount <= 500
         && data.starsAwarded is int && data.starsAwarded >= 0 && data.starsAwarded <= 50
+        && (!('effortStars' in data) || (data.effortStars is int && data.effortStars >= 0 && data.effortStars <= 50))
+        && (!('curriculumUnitId' in data) || (data.curriculumUnitId is string && data.curriculumUnitId.size() <= 64))
+        && (!('curriculumVersion' in data) || (data.curriculumVersion is string && data.curriculumVersion.size() <= 32))
+        && (!('curriculumSource' in data) || (data.curriculumSource is string && data.curriculumSource.size() <= 140))
+        && (!('levelBand' in data) || data.levelBand in ['nursery', 'primary', 'jss', 'sss', 'adaptive'])
+        && (!('masteryStatus' in data) || data.masteryStatus in ['not_assessed', 'developing', 'proficient', 'mastered'])
+        && (!('masteryScore' in data) || (data.masteryScore is int && data.masteryScore >= 0 && data.masteryScore <= 100))
+        && (!('assessmentPassedCount' in data) || (data.assessmentPassedCount is int && data.assessmentPassedCount >= 0 && data.assessmentPassedCount <= 100))
+        && (!('assessmentTotalCount' in data) || (data.assessmentTotalCount is int && data.assessmentTotalCount >= 0 && data.assessmentTotalCount <= 100))
         && data.highlightSummary is string && data.highlightSummary.size() >= 1 && data.highlightSummary.size() <= 600
         && data.nextStepTip is string && data.nextStepTip.size() >= 1 && data.nextStepTip.size() <= 300
         && data.createdAt is timestamp;
@@ -201,6 +225,8 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['seededStarterProfiles', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['consentAccepted', 'consentAcceptedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['parentPinHash', 'updatedAt'])
         );
       allow delete: if false;
 

@@ -9,15 +9,23 @@ import { Loader2 } from 'lucide-react';
 import { CoachingStudio } from './components/CoachingStudio';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FamilyLauncher } from './components/FamilyLauncher';
+import { OfflineBanner } from './components/OfflineBanner';
 import { ParentCorner } from './components/ParentCorner';
+import { ParentalConsentCard } from './components/ParentalConsentCard';
 import { SignInLanding } from './components/SignInLanding';
 import { AppView, StudioTopBar } from './components/StudioTopBar';
 import {
   auth,
   awardChildBadges,
+  clearChildSessionHistory,
+  createChildProfile,
+  CreateChildInput,
   ensureFamilyAndStarterChildren,
   loadFamilySessions,
   saveCompletedCoachingSession,
+  saveFamilyParentalConsent,
+  saveFamilyParentPinHash,
+  seedDemoChildrenForFamily,
   signInParentWithGoogle,
   signOutParent,
   testFirestoreConnection,
@@ -30,6 +38,8 @@ import {
   CoachingSession,
   CurriculumLabelMode,
   FamilyProfile,
+  LevelBand,
+  MasteryStatus,
   SpeechMode,
 } from './types';
 
@@ -130,6 +140,64 @@ function StudioApp() {
     await awardChildBadges(user.uid, childId, deduped);
   }
 
+  async function handleAcceptConsent() {
+    if (!user || !family) return;
+    const acceptedAt = await saveFamilyParentalConsent(user.uid);
+    setFamily({
+      ...family,
+      consentAccepted: true,
+      consentAcceptedAt: acceptedAt,
+    });
+  }
+
+  async function handleSaveParentPinHash(pinHash: string) {
+    if (!user || !family) return;
+    await saveFamilyParentPinHash(user.uid, pinHash);
+    setFamily({
+      ...family,
+      parentPinHash: pinHash,
+    });
+  }
+
+  async function handleClearChildHistory(childId: string) {
+    if (!user) return;
+    await clearChildSessionHistory(user.uid, childId);
+    setSessions((prev) => prev.filter((s) => s.childId !== childId));
+    setChildrenList((prev) =>
+      prev.map((c) =>
+        c.id === childId
+          ? {
+              ...c,
+              lastTopicSummary: 'Cleared by parent — ready for a fresh start.',
+              starsEarned: 0,
+              sessionsCompleted: 0,
+              earnedBadges: [],
+            }
+          : c
+      )
+    );
+  }
+
+  async function handleCreateChild(input: Omit<CreateChildInput, 'sortOrder'>) {
+    if (!user) return;
+    const created = await createChildProfile(user.uid, {
+      ...input,
+      sortOrder: childrenList.length,
+    });
+    setChildrenList((prev) => [...prev, created]);
+  }
+
+  async function handleLoadDemoChildren() {
+    if (!user || !family) return;
+    const demoChildren = await seedDemoChildrenForFamily(user.uid);
+    setChildrenList((prev) => {
+      const existingIds = new Set(prev.map((c) => c.id));
+      const additions = demoChildren.filter((d) => !existingIds.has(d.id));
+      return [...prev, ...additions];
+    });
+    setFamily({ ...family, seededStarterProfiles: true });
+  }
+
   async function handleSaveCompletedSession(params: {
     child: ChildProfile;
     subject: string;
@@ -138,6 +206,15 @@ function StudioApp() {
     mode: SpeechMode;
     turnsCount: number;
     starsAwarded: number;
+    effortStars?: number;
+    curriculumUnitId?: string;
+    curriculumVersion?: string;
+    curriculumSource?: string;
+    levelBand?: LevelBand;
+    masteryStatus?: MasteryStatus;
+    masteryScore?: number;
+    assessmentPassedCount?: number;
+    assessmentTotalCount?: number;
     highlightSummary: string;
     nextStepTip: string;
     earnedBadges?: string[];
@@ -204,14 +281,22 @@ function StudioApp() {
           onSignIn={() => void handleSignIn()}
         />
       ) : activeView === 'studio' && activeChild ? (
-        <CoachingStudio
-          child={activeChild}
-          labelMode={family.curriculumLabelMode}
-          childSessions={sessions.filter((s) => s.childId === activeChild.id)}
-          onAwardBadges={handleAwardBadges}
-          onBackToLauncher={() => setActiveView('launcher')}
-          onSaveSession={handleSaveCompletedSession}
-        />
+        family.consentAccepted === true ? (
+          <CoachingStudio
+            child={activeChild}
+            labelMode={family.curriculumLabelMode}
+            childSessions={sessions.filter((s) => s.childId === activeChild.id)}
+            onAwardBadges={handleAwardBadges}
+            onBackToLauncher={() => setActiveView('launcher')}
+            onSaveSession={handleSaveCompletedSession}
+          />
+        ) : (
+          <ParentalConsentCard
+            child={activeChild}
+            onAcceptConsent={handleAcceptConsent}
+            onBack={() => setActiveView('launcher')}
+          />
+        )
       ) : activeView === 'parent' ? (
         <ParentCorner
           family={family}
@@ -219,20 +304,27 @@ function StudioApp() {
           sessions={sessions}
           onSaveFamilyPrefs={handleSaveFamilyPrefs}
           onSaveChildTuning={handleSaveChildTuning}
+          onAcceptConsent={handleAcceptConsent}
+          onSaveParentPinHash={handleSaveParentPinHash}
+          onClearChildHistory={handleClearChildHistory}
         />
       ) : (
         <FamilyLauncher
           familyName={family.displayName}
           childrenList={childrenList}
+          sessions={sessions}
           labelMode={family.curriculumLabelMode}
           onChangeLabelMode={(mode) => void handleChangeLabelMode(mode)}
           onSelectChild={(child) => {
             setActiveChildId(child.id);
             setActiveView('studio');
           }}
+          onCreateChild={handleCreateChild}
+          onLoadDemoChildren={handleLoadDemoChildren}
           onOpenParentCorner={() => setActiveView('parent')}
         />
       )}
+      <OfflineBanner />
     </div>
   );
 }

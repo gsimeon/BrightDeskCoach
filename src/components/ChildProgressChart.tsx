@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { SUBJECT_TOPICS_BY_CHILD } from '../data/curriculum';
+import { getSubjectSuggestionsForChild } from '../data/curriculum';
 import { isFrenchSessionMeta, isSpanishSessionMeta } from '../data/badges';
 import { ChildProfile, CoachingSession } from '../types';
 
@@ -27,9 +27,11 @@ interface TimelinePoint {
   topic: string;
   lessonsCompleted: number;
   overallProficiency: number;
+  verifiedMastery: number;
   frenchProficiency: number;
   spanishProficiency: number;
   starsInSession: number;
+  masteryLabel: string;
 }
 
 interface SubjectRow {
@@ -37,6 +39,7 @@ interface SubjectRow {
   shortLabel: string;
   lessonsCompleted: number;
   proficiencyPct: number;
+  verifiedMasteryPct: number;
   starsEarned: number;
 }
 
@@ -44,13 +47,13 @@ function abbreviateSubject(subject: string): string {
   const lower = subject.toLowerCase();
   if (lower.includes('french')) return 'French';
   if (lower.includes('spanish')) return 'Spanish';
-  if (lower.includes('math') || lower.includes('fraction') || lower.includes('counting')) {
+  if (lower.includes('math') || lower.includes('fraction') || lower.includes('counting') || lower.includes('algebra') || lower.includes('quadratic')) {
     return 'Math';
   }
-  if (lower.includes('reading') || lower.includes('phonics') || lower.includes('comprehension')) {
+  if (lower.includes('reading') || lower.includes('phonics') || lower.includes('comprehension') || lower.includes('rhetoric')) {
     return 'Reading';
   }
-  if (lower.includes('science') || lower.includes('living') || lower.includes('nature')) {
+  if (lower.includes('science') || lower.includes('living') || lower.includes('nature') || lower.includes('physics')) {
     return 'Science';
   }
   if (lower.includes('reasoning')) return 'Reasoning';
@@ -65,6 +68,23 @@ function abbreviateSubject(subject: string): string {
 function computeProficiency(sessionsCount: number, starsCount: number, turnsCount: number): number {
   if (sessionsCount === 0 && starsCount === 0 && turnsCount === 0) return 0;
   return Math.min(100, Math.round(sessionsCount * 16 + starsCount * 4 + turnsCount * 1.5));
+}
+
+function computeVerifiedMastery(sessions: CoachingSession[]): number {
+  const assessed = sessions.filter(
+    (s) =>
+      typeof s.masteryScore === 'number' ||
+      (s.masteryStatus && s.masteryStatus !== 'not_assessed')
+  );
+  if (assessed.length === 0) return 0;
+  const total = assessed.reduce((acc, s) => {
+    if (typeof s.masteryScore === 'number') return acc + s.masteryScore;
+    if (s.masteryStatus === 'mastered') return acc + 95;
+    if (s.masteryStatus === 'proficient') return acc + 80;
+    if (s.masteryStatus === 'developing') return acc + 50;
+    return acc;
+  }, 0);
+  return Math.round(total / assessed.length);
 }
 
 export function ChildProgressChart({ child, sessions }: ChildProgressChartProps) {
@@ -84,13 +104,13 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
   );
 
   const curriculumSubjects = useMemo(() => {
-    const preset = (SUBJECT_TOPICS_BY_CHILD[child.id] ?? []).map((s) => s.subject);
+    const preset = getSubjectSuggestionsForChild(child).map((s) => s.subject);
     const merged = new Set<string>([...preset, ...child.favoriteSubjects]);
     for (const s of childSessions) {
       if (s.subject) merged.add(s.subject);
     }
     return Array.from(merged);
-  }, [child.id, child.favoriteSubjects, childSessions]);
+  }, [child, childSessions]);
 
   const timelineData: TimelinePoint[] = useMemo(() => {
     const filtered =
@@ -110,7 +130,10 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
     let esStars = 0;
     let esTurns = 0;
 
+    const runningSessions: CoachingSession[] = [];
+
     return filtered.map((s, idx) => {
+      runningSessions.push(s);
       cumLessons += 1;
       cumStars += s.starsAwarded;
       cumTurns += s.turnsCount;
@@ -135,6 +158,15 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
         minute: '2-digit',
       });
 
+      const masteryLabel =
+        s.masteryStatus === 'mastered'
+          ? 'Mastered'
+          : s.masteryStatus === 'proficient'
+            ? 'Proficient'
+            : s.masteryStatus === 'developing'
+              ? 'Developing'
+              : 'Practice only';
+
       return {
         label: `${shortDate} #${idx + 1}`,
         fullDate,
@@ -142,9 +174,11 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
         topic: s.topic,
         lessonsCompleted: cumLessons,
         overallProficiency: computeProficiency(cumLessons, cumStars, cumTurns),
+        verifiedMastery: computeVerifiedMastery(runningSessions),
         frenchProficiency: computeProficiency(frSessions, frStars, frTurns),
         spanishProficiency: computeProficiency(esSessions, esStars, esTurns),
         starsInSession: s.starsAwarded,
+        masteryLabel,
       };
     });
   }, [childSessions, subjectFilter]);
@@ -159,6 +193,7 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
         shortLabel: abbreviateSubject(subj),
         lessonsCompleted: matching.length,
         proficiencyPct: computeProficiency(matching.length, starsEarned, turnsCount),
+        verifiedMasteryPct: computeVerifiedMastery(matching),
         starsEarned,
       };
     });
@@ -171,20 +206,25 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
     childSessions.reduce((acc, s) => acc + s.starsAwarded, 0),
     childSessions.reduce((acc, s) => acc + s.turnsCount, 0)
   );
+  const totalVerifiedMasteryPct = computeVerifiedMastery(childSessions);
 
   return (
     <section className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-100">
         <div className="space-y-1">
           <h3 className="font-display text-xl font-bold text-slate-900">
-            {child.name}&apos;s Progress &amp; Language Growth
+            {child.name}&apos;s Progress, Mastery &amp; Language Growth
           </h3>
           <p className="text-xs text-slate-600">
             <span className="font-mono-num font-semibold text-slate-900">
               {childSessions.length}
             </span>{' '}
-            lessons logged <span aria-hidden="true">·</span> Overall growth{' '}
+            lessons logged <span aria-hidden="true">·</span> Practice growth{' '}
             <span className="font-mono-num font-semibold text-emerald-700">{totalOverallPct}%</span>{' '}
+            <span aria-hidden="true">·</span> Verified mastery{' '}
+            <span className="font-mono-num font-semibold text-indigo-700">
+              {totalVerifiedMasteryPct}%
+            </span>{' '}
             <span aria-hidden="true">·</span> French{' '}
             <span className="font-mono-num font-semibold text-sky-700">
               {frenchSummary?.proficiencyPct ?? 0}%
@@ -299,7 +339,10 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
                                 Lessons completed: {point.lessonsCompleted}
                               </div>
                               <div className="text-emerald-700">
-                                Overall proficiency: {point.overallProficiency}%
+                                Practice proficiency: {point.overallProficiency}%
+                              </div>
+                              <div className="text-indigo-700">
+                                Verified mastery: {point.verifiedMastery}% ({point.masteryLabel})
                               </div>
                               {subjectFilter === 'all' && (
                                 <>
@@ -329,10 +372,20 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
                       yAxisId="right"
                       type="monotone"
                       dataKey="overallProficiency"
-                      name="Proficiency %"
+                      name="Practice %"
                       stroke="#059669"
                       strokeWidth={2.5}
                       dot={{ r: 3.5, fill: '#059669' }}
+                    />
+                    <Line
+                      yAxisId="right"
+                      type="monotone"
+                      dataKey="verifiedMastery"
+                      name="Verified Mastery %"
+                      stroke="#4F46E5"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      dot={{ r: 3, fill: '#4F46E5' }}
                     />
                     {subjectFilter === 'all' && (
                       <>
@@ -366,7 +419,7 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
           <div className="lg:col-span-5 bg-[#FAFBFD] border border-slate-200 rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h4 className="font-display text-sm font-semibold text-slate-900">
-                Proficiency &amp; Lessons by Subject
+                Practice vs. Verified Mastery by Subject
               </h4>
               <span className="text-[11px] text-slate-500">0–100% scale</span>
             </div>
@@ -400,12 +453,15 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
                           <div className="font-semibold text-slate-900">{row.subject}</div>
                           <div className="font-mono-num space-y-0.5">
                             <div className="text-emerald-700">
-                              Proficiency: {row.proficiencyPct}%
+                              Practice growth: {row.proficiencyPct}%
+                            </div>
+                            <div className="text-indigo-700">
+                              Verified mastery: {row.verifiedMasteryPct}%
                             </div>
                             <div className="text-sky-700">
                               Lessons completed: {row.lessonsCompleted}
                             </div>
-                            <div className="text-amber-700">Stars earned: {row.starsEarned}</div>
+                            <div className="text-amber-700">Effort stars: {row.starsEarned}</div>
                           </div>
                         </div>
                       );
@@ -414,17 +470,17 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
                   <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
                   <Bar
                     dataKey="proficiencyPct"
-                    name="Proficiency %"
+                    name="Practice %"
                     fill="#059669"
                     radius={[6, 6, 0, 0]}
-                    barSize={20}
+                    barSize={16}
                   />
                   <Bar
-                    dataKey="lessonsCompleted"
-                    name="Lessons"
-                    fill="#0284C7"
+                    dataKey="verifiedMasteryPct"
+                    name="Mastery %"
+                    fill="#4F46E5"
                     radius={[6, 6, 0, 0]}
-                    barSize={14}
+                    barSize={16}
                   />
                 </BarChart>
               </ResponsiveContainer>

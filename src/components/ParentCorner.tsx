@@ -1,7 +1,32 @@
 import { FormEvent, useState } from 'react';
-import { Award, Check, Lock, Save, Star } from 'lucide-react';
+import {
+  Award,
+  Check,
+  Download,
+  KeyRound,
+  Loader2,
+  Lock,
+  Save,
+  ShieldCheck,
+  Star,
+  Trash2,
+} from 'lucide-react';
 import { BADGE_CATALOG } from '../data/badges';
 import { formatClassLevel } from '../data/curriculum';
+import {
+  CURRICULUM_CATALOG_VERSION,
+  CURRICULUM_SOURCE,
+  LEVEL_PRESET_OPTIONS,
+  computeChildMasteryProgress,
+  computeThreeTierProgress,
+  getRecommendedNextUnits,
+  inferLevelBandFromChild,
+} from '../data/curriculumCatalog';
+import {
+  hashParentPin,
+  reauthenticateParentWithGoogle,
+  verifyParentPin,
+} from '../lib/firebase';
 import {
   ChildProfile,
   CoachingSession,
@@ -20,7 +45,13 @@ interface ParentCornerProps {
   sessions: CoachingSession[];
   onSaveFamilyPrefs: (displayName: string, mode: CurriculumLabelMode) => Promise<void>;
   onSaveChildTuning: (updatedChild: ChildProfile) => Promise<void>;
+  onAcceptConsent: () => Promise<void>;
+  onSaveParentPinHash: (pinHash: string) => Promise<void>;
+  onClearChildHistory: (childId: string) => Promise<void>;
 }
+
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 60_000;
 
 export function ParentCorner({
   family,
@@ -28,9 +59,16 @@ export function ParentCorner({
   sessions,
   onSaveFamilyPrefs,
   onSaveChildTuning,
+  onAcceptConsent,
+  onSaveParentPinHash,
+  onClearChildHistory,
 }: ParentCornerProps) {
   const [unlocked, setUnlocked] = useState(false);
-  const [gateInput, setGateInput] = useState('');
+  const [reauthing, setReauthing] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [verifyingPin, setVerifyingPin] = useState(false);
+  const [failedPinAttempts, setFailedPinAttempts] = useState(0);
+  const [pinLockedUntil, setPinLockedUntil] = useState<number>(0);
   const [gateError, setGateError] = useState('');
 
   const [familyNameDraft, setFamilyNameDraft] = useState(family.displayName);
@@ -40,7 +78,15 @@ export function ParentCorner({
   const [savingFamily, setSavingFamily] = useState(false);
   const [familySavedFlag, setFamilySavedFlag] = useState(false);
 
-  const [selectedChildId, setSelectedChildId] = useState(childrenList[0]?.id ?? 'paracleta');
+  const [newPinDraft, setNewPinDraft] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinMessage, setPinMessage] = useState<string | null>(null);
+  const [recordingConsent, setRecordingConsent] = useState(false);
+  const [confirmClearChildId, setConfirmClearChildId] = useState<string | null>(null);
+  const [clearingChild, setClearingChild] = useState(false);
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+
+  const [selectedChildId, setSelectedChildId] = useState(childrenList[0]?.id ?? '');
   const activeChild =
     childrenList.find((c) => c.id === selectedChildId) ?? childrenList[0];
 
@@ -52,16 +98,163 @@ export function ParentCorner({
     setSelectedChildId(child.id);
     setChildDraft({ ...child });
     setChildSavedFlag(false);
+    setConfirmClearChildId(null);
   }
 
-  function handleUnlock(e: FormEvent) {
-    e.preventDefault();
-    if (gateInput.trim() === '23') {
+  async function handleGoogleReauth() {
+    setReauthing(true);
+    setGateError('');
+    try {
+      await reauthenticateParentWithGoogle();
       setUnlocked(true);
-      setGateError('');
+      setFailedPinAttempts(0);
+      setPinLockedUntil(0);
       if (activeChild) setChildDraft({ ...activeChild });
-    } else {
-      setGateError('Please enter the sum of 14 + 9 to open parent controls.');
+    } catch (err) {
+      setGateError(
+        err instanceof Error
+          ? err.message
+          : 'Google verification did not complete. Please try again.'
+      );
+    } finally {
+      setReauthing(false);
+    }
+  }
+
+  async function handlePinUnlock(e: FormEvent) {
+    e.preventDefault();
+    if (!family.parentPinHash) return;
+
+    const now = Date.now();
+    if (pinLockedUntil > now) {
+      const secs = Math.ceil((pinLockedUntil - now) / 1000);
+      setGateError(`Too many attempts. Please wait ${secs}s or verify with Google.`);
+      return;
+    }
+
+    const cleanPin = pinInput.trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      setGateError('Enter your 4 to 6 digit Parent PIN.');
+      return;
+    }
+
+    setVerifyingPin(true);
+    setGateError('');
+    try {
+      const ok = await verifyParentPin(cleanPin, family.parentPinHash);
+      if (ok) {
+        setUnlocked(true);
+        setPinInput('');
+        setFailedPinAttempts(0);
+        setPinLockedUntil(0);
+        if (activeChild) setChildDraft({ ...activeChild });
+      } else {
+        const nextAttempts = failedPinAttempts + 1;
+        setFailedPinAttempts(nextAttempts);
+        if (nextAttempts >= MAX_PIN_ATTEMPTS) {
+          setPinLockedUntil(Date.now() + PIN_LOCKOUT_MS);
+          setFailedPinAttempts(0);
+          setGateError(
+            'PIN paused for 60 seconds after 5 incorrect attempts. You can still verify with Google.'
+          );
+        } else {
+          setGateError(
+            `Incorrect PIN (${MAX_PIN_ATTEMPTS - nextAttempts} attempts left).`
+          );
+        }
+      }
+    } finally {
+      setVerifyingPin(false);
+    }
+  }
+
+  async function handleSavePin(e: FormEvent) {
+    e.preventDefault();
+    const clean = newPinDraft.trim();
+    if (!/^\d{4,6}$/.test(clean)) {
+      setPinMessage('Parent PIN must be 4 to 6 digits.');
+      return;
+    }
+    setSavingPin(true);
+    setPinMessage(null);
+    try {
+      const hashed = await hashParentPin(clean);
+      await onSaveParentPinHash(hashed);
+      setNewPinDraft('');
+      setPinMessage('Parent Quick PIN saved securely.');
+    } catch (err) {
+      setPinMessage(err instanceof Error ? err.message : 'Unable to save PIN.');
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function handleRemovePin() {
+    setSavingPin(true);
+    setPinMessage(null);
+    try {
+      await onSaveParentPinHash('');
+      setPinMessage('Parent Quick PIN removed. Google verification remains active.');
+    } catch (err) {
+      setPinMessage(err instanceof Error ? err.message : 'Unable to clear PIN.');
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function handleGrantConsent() {
+    setRecordingConsent(true);
+    setPrivacyNotice(null);
+    try {
+      await onAcceptConsent();
+      setPrivacyNotice('Parental consent recorded for your family studio.');
+    } catch (err) {
+      setPrivacyNotice(err instanceof Error ? err.message : 'Unable to save consent.');
+    } finally {
+      setRecordingConsent(false);
+    }
+  }
+
+  function handleExportFamilyData() {
+    const safeFamily = {
+      ownerId: family.ownerId,
+      displayName: family.displayName,
+      email: family.email,
+      curriculumLabelMode: family.curriculumLabelMode,
+      consentAccepted: Boolean(family.consentAccepted),
+      consentAcceptedAt: family.consentAcceptedAt ?? null,
+    };
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      family: safeFamily,
+      children: childrenList,
+      sessions,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `brightdesk-family-export-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setPrivacyNotice('Family learning records exported as JSON.');
+  }
+
+  async function handleConfirmClearChild(child: ChildProfile) {
+    setClearingChild(true);
+    setPrivacyNotice(null);
+    try {
+      await onClearChildHistory(child.id);
+      setConfirmClearChildId(null);
+      setPrivacyNotice(`Cleared saved session history, stars, and badges for ${child.name}.`);
+    } catch (err) {
+      setPrivacyNotice(err instanceof Error ? err.message : 'Unable to clear child history.');
+    } finally {
+      setClearingChild(false);
     }
   }
 
@@ -91,6 +284,8 @@ export function ParentCorner({
   }
 
   if (!unlocked) {
+    const hasQuickPin = Boolean(family.parentPinHash);
+
     return (
       <main className="max-w-xl mx-auto px-6 py-16">
         <div className="bg-white border border-slate-200 rounded-3xl p-8 space-y-6">
@@ -98,29 +293,61 @@ export function ParentCorner({
             <Lock className="w-5 h-5" aria-hidden="true" />
           </div>
           <div className="space-y-2">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Parent Corner</h1>
+            <h1 className="font-display text-2xl font-bold text-slate-900">
+              Parent Verification Required
+            </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              A quick parent check keeps your children&apos;s settings safe. What is{' '}
-              <span className="font-mono-num font-semibold text-slate-900">14 + 9</span>?
+              Verify your parent Google account{hasQuickPin ? ' or enter your Parent Quick PIN' : ''}{' '}
+              to manage child accommodations, privacy controls, and progress records.
             </p>
           </div>
-          <form onSubmit={handleUnlock} className="space-y-4">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={gateInput}
-              onChange={(e) => setGateInput(e.target.value)}
-              placeholder="Enter answer"
-              className="w-full min-h-[48px] px-4 py-2.5 bg-[#FAFBFD] border border-slate-200 rounded-xl text-base font-mono-num focus:outline-none focus:border-sky-500"
-            />
-            {gateError && <p className="text-xs font-medium text-amber-700">{gateError}</p>}
-            <button
-              type="submit"
-              className="w-full min-h-[48px] px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
-            >
-              Open Parent Corner
-            </button>
-          </form>
+
+          <button
+            type="button"
+            onClick={() => void handleGoogleReauth()}
+            disabled={reauthing}
+            className="w-full min-h-[48px] px-5 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            {reauthing ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>Verify with Google Account</span>
+          </button>
+
+          {hasQuickPin && (
+            <form onSubmit={handlePinUnlock} className="space-y-3 pt-4 border-t border-slate-100">
+              <label className="block text-xs font-semibold text-slate-700">
+                Or unlock with your 4–6 digit Parent Quick PIN
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="off"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+                  placeholder="••••"
+                  className="flex-1 min-h-[48px] px-4 py-2.5 bg-[#FAFBFD] border border-slate-200 rounded-xl text-base font-mono-num tracking-widest focus:outline-none focus:border-sky-500"
+                />
+                <button
+                  type="submit"
+                  disabled={verifyingPin}
+                  className="min-h-[48px] px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  {verifyingPin ? 'Checking...' : 'Unlock'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {gateError && (
+            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+              {gateError}
+            </p>
+          )}
         </div>
       </main>
     );
@@ -191,24 +418,198 @@ export function ParentCorner({
         </form>
       </section>
 
+      {/* Parent Security, Privacy & Data Controls */}
+      <section className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Parent Security, Privacy &amp; Data Controls
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+              Voice clips are processed transiently with Google Gemini and are never saved. Only
+              short lesson summaries, stars, and educational accommodations are stored in your
+              parent-owned Firebase studio.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportFamilyData}
+              className="min-h-[40px] px-4 py-2 bg-[#FAFBFD] hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Export Family Data (JSON)</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-4 border-t border-slate-100">
+          {/* Parental Consent + Clear Child History */}
+          <div className="lg:col-span-6 space-y-4">
+            <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-800">
+                  Parental AI Coaching Consent
+                </span>
+                <span
+                  className={`text-xs font-semibold ${
+                    family.consentAccepted ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {family.consentAccepted ? 'Accepted' : 'Not yet accepted'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {family.consentAccepted && family.consentAcceptedAt
+                  ? `Recorded on ${new Date(family.consentAcceptedAt).toLocaleDateString()}. Children only share lesson context and pacing preferences.`
+                  : 'Consent is required before any child starts a live or voice coaching session.'}
+              </p>
+              {!family.consentAccepted && (
+                <button
+                  type="button"
+                  onClick={() => void handleGrantConsent()}
+                  disabled={recordingConsent}
+                  className="min-h-[38px] px-4 py-1.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {recordingConsent && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  <span>Give Parental Consent</span>
+                </button>
+              )}
+            </div>
+
+            {activeChild && (
+              <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Reset {activeChild.name}&apos;s Saved History
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Deletes saved session logs and resets stars and badges for {activeChild.name}.
+                    </p>
+                  </div>
+                </div>
+                {confirmClearChildId === activeChild.id ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={clearingChild}
+                      onClick={() => void handleConfirmClearChild(activeChild)}
+                      className="min-h-[38px] px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {clearingChild && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>Confirm Clear {activeChild.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingChild}
+                      onClick={() => setConfirmClearChildId(null)}
+                      className="min-h-[38px] px-3.5 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearChildId(activeChild.id)}
+                    className="min-h-[38px] px-4 py-1.5 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-rose-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Clear {activeChild.name}&apos;s History</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Optional Parent Quick PIN */}
+          <form
+            onSubmit={handleSavePin}
+            className="lg:col-span-6 bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-sky-700" aria-hidden="true" />
+              <h3 className="text-xs font-semibold text-slate-800">
+                Optional Parent Quick PIN (4–6 digits)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {family.parentPinHash
+                ? 'A salted Parent Quick PIN is active alongside Google re-authentication.'
+                : 'Set an optional 4–6 digit PIN for fast parent verification on this family device.'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="new-password"
+                value={newPinDraft}
+                onChange={(e) => setNewPinDraft(e.target.value.replace(/\D/g, ''))}
+                placeholder="New 4–6 digit PIN"
+                className="flex-1 min-w-[160px] min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-sm font-mono-num focus:outline-none focus:border-sky-500"
+              />
+              <button
+                type="submit"
+                disabled={savingPin}
+                className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+              >
+                {family.parentPinHash ? 'Update PIN' : 'Set PIN'}
+              </button>
+              {family.parentPinHash && (
+                <button
+                  type="button"
+                  disabled={savingPin}
+                  onClick={() => void handleRemovePin()}
+                  className="min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  Clear PIN
+                </button>
+              )}
+            </div>
+            {pinMessage && <p className="text-xs font-medium text-sky-700">{pinMessage}</p>}
+          </form>
+        </div>
+
+        {privacyNotice && (
+          <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+            {privacyNotice}
+          </p>
+        )}
+      </section>
+
       {/* Child Selector Tabs + Tuning & Progress */}
       <section className="space-y-6">
-        <div className="flex flex-wrap items-center gap-2">
-          {childrenList.map((child) => (
-            <button
-              key={child.id}
-              type="button"
-              onClick={() => selectChildTab(child)}
-              className={`px-4 py-2.5 rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
-                activeChild?.id === child.id
-                  ? 'bg-sky-600 border-sky-600 text-white'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-              }`}
-            >
-              {child.name} ({child.age})
-            </button>
-          ))}
-        </div>
+        {childrenList.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-2">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              No Learner Profiles Added Yet
+            </h2>
+            <p className="text-sm text-slate-600 max-w-lg mx-auto">
+              Switch to the Family Launcher tab to add your first learner or optionally load sample
+              demo profiles. Progress charts, badges, and pacing controls will appear here once a
+              learner is created.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {childrenList.map((child) => (
+              <button
+                key={child.id}
+                type="button"
+                onClick={() => selectChildTab(child)}
+                className={`px-4 py-2.5 rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
+                  activeChild?.id === child.id
+                    ? 'bg-sky-600 border-sky-600 text-white'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                {child.name} ({child.age})
+              </button>
+            ))}
+          </div>
+        )}
 
         {activeChild && childDraft && (
           <div className="space-y-6">
@@ -285,8 +686,155 @@ export function ParentCorner({
               </div>
             </section>
 
+            {/* Three-Tier Learning Summary: Participation vs Understanding vs Mastery */}
+            {(() => {
+              const tier = computeThreeTierProgress(activeChild, sessions);
+              return (
+                <section
+                  aria-label="Three-tier progress summary"
+                  className="grid grid-cols-1 md:grid-cols-3 gap-4"
+                >
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      1 · Participation
+                    </div>
+                    <div className="font-display text-2xl font-bold font-mono-num text-slate-900">
+                      {tier.participationSessions} sessions · {tier.effortStars} stars
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Celebrates effort and showing up — never conflated with mastery.
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                      2 · Understanding
+                    </div>
+                    <div className="font-display text-2xl font-bold font-mono-num text-indigo-700">
+                      {tier.understandingUnits} / {tier.totalBandUnits} units
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Units reaching Proficient or higher on Mastery Checks.
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                      3 · Mastery
+                    </div>
+                    <div className="font-display text-2xl font-bold font-mono-num text-emerald-700">
+                      {tier.masteredUnits} / {tier.totalBandUnits} units
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Units consistently mastered across multiple verified checks.
+                    </p>
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* Recharts Progress & Language Growth Visualization */}
             <ChildProgressChart child={activeChild} sessions={sessions} />
+
+            {/* Curriculum Mastery & Assessment-Based Recommendations */}
+            <section className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                <div className="space-y-1">
+                  <h3 className="font-display text-lg font-bold text-slate-900">
+                    Curriculum Mastery &amp; Next Recommendations ({activeChild.name})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Band: <span className="font-semibold text-slate-700 uppercase">{inferLevelBandFromChild(activeChild)}</span>{' '}
+                    <span aria-hidden="true">·</span> Version {CURRICULUM_CATALOG_VERSION}{' '}
+                    <span aria-hidden="true">·</span> {CURRICULUM_SOURCE}
+                  </p>
+                </div>
+                <span className="text-xs text-slate-600">
+                  Mastery updates only from verified Mastery Checks (not chat turns alone).
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-7 space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Curriculum Units &amp; Mastery Status
+                  </h4>
+                  <div className="space-y-2.5">
+                    {computeChildMasteryProgress(activeChild, sessions).map((item) => {
+                      const statusLabel =
+                        item.status === 'mastered'
+                          ? 'Mastered'
+                          : item.status === 'proficient'
+                            ? 'Proficient'
+                            : item.status === 'developing'
+                              ? 'Developing'
+                              : item.practiceSessions > 0
+                                ? 'Practiced (Not Assessed)'
+                                : 'Not Started';
+                      const statusTone =
+                        item.status === 'mastered'
+                          ? 'text-emerald-700'
+                          : item.status === 'proficient'
+                            ? 'text-indigo-700'
+                            : item.status === 'developing'
+                              ? 'text-amber-700'
+                              : 'text-slate-500';
+                      return (
+                        <div
+                          key={item.unit.id}
+                          className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="text-sm font-semibold text-slate-900">
+                              {item.unit.topic}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {item.unit.subject} <span aria-hidden="true">·</span>{' '}
+                              {item.unit.term} <span aria-hidden="true">·</span>{' '}
+                              {item.unit.objectives[0]}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {item.unit.nerdcReference}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 space-y-0.5">
+                            <div className={`text-xs font-semibold ${statusTone}`}>
+                              {statusLabel}
+                            </div>
+                            <div className="text-[11px] font-mono-num text-slate-500">
+                              {item.assessedSessions > 0
+                                ? `Best check: ${item.bestScore}%`
+                                : `${item.practiceSessions} practice session${item.practiceSessions === 1 ? '' : 's'}`}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Recommended Next Focus
+                  </h4>
+                  <div className="space-y-2.5">
+                    {getRecommendedNextUnits(activeChild, sessions).map((rec) => (
+                      <div
+                        key={rec.unit.id}
+                        className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-sky-700">
+                            {rec.unit.subject}
+                          </span>
+                          <span className="text-[11px] text-slate-500">{rec.unit.levelLabel}</span>
+                        </div>
+                        <div className="text-sm font-bold text-slate-900">{rec.unit.topic}</div>
+                        <p className="text-xs text-slate-600 leading-relaxed">{rec.reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Tuning Form */}
@@ -306,11 +854,36 @@ export function ParentCorner({
                   </h2>
                   <p className="text-xs text-slate-500">
                     {formatClassLevel(activeChild, labelModeDraft)} <span aria-hidden="true">·</span>{' '}
-                    <span className="font-mono-num">{activeChild.starsEarned}</span> stars{' '}
+                    <span className="font-mono-num">{activeChild.starsEarned}</span> effort stars{' '}
                     <span aria-hidden="true">·</span>{' '}
                     <span className="font-mono-num">{activeChild.sessionsCompleted}</span> sessions
                   </p>
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Quick Progression Preset (Nursery, Primary, JSS &amp; SSS)
+                </label>
+                <select
+                  value={`${childDraft.primaryLevel}|${childDraft.gradeLevel}`}
+                  onChange={(e) => {
+                    const [pLevel, gLevel] = e.target.value.split('|');
+                    if (pLevel && gLevel) {
+                      setChildDraft({ ...childDraft, primaryLevel: pLevel, gradeLevel: gLevel });
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value={`${childDraft.primaryLevel}|${childDraft.gradeLevel}`}>
+                    Current: {childDraft.primaryLevel} · {childDraft.gradeLevel}
+                  </option>
+                  {LEVEL_PRESET_OPTIONS.map((opt) => (
+                    <option key={opt.label} value={`${opt.primaryLevel}|${opt.gradeLevel}`}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
