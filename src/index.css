@@ -23,6 +23,42 @@
   }
 }
 
+@keyframes kb-zoom-in {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.09) translate3d(-1.5%, -1%, 0);
+  }
+}
+
+@keyframes kb-pan-left {
+  0% {
+    transform: scale(1.08) translate3d(2.5%, 0, 0);
+  }
+  100% {
+    transform: scale(1.08) translate3d(-2.5%, -1%, 0);
+  }
+}
+
+@keyframes kb-pan-right {
+  0% {
+    transform: scale(1.08) translate3d(-2.5%, 0, 0);
+  }
+  100% {
+    transform: scale(1.08) translate3d(2.5%, -1%, 0);
+  }
+}
+
+@keyframes kb-gentle-rise {
+  0% {
+    transform: scale(1.06) translate3d(0, 2%, 0);
+  }
+  100% {
+    transform: scale(1.08) translate3d(0, -2%, 0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -30,3 +66,4 @@
     transition-duration: 0.01ms !important;
   }
 }
+

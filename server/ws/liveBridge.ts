@@ -10,6 +10,7 @@ import {
   verifyFirebaseIdToken,
 } from '../auth';
 import { LiveVoiceSessionHandle, TutorProviderBundle } from '../providers/types';
+import { isTransientUnavailableError } from '../providers/geminiProvider';
 import { checkAndRecordDailyUsage } from '../usageMonitor';
 import {
   MAX_TEXT_INPUT_LENGTH,
@@ -135,14 +136,25 @@ export function attachLiveVoiceWebSocket(
             return;
           }
 
-          const cleanChild = validateAndSanitizeChild(msg.child, verified.uid);
+          const rawChildObj =
+            msg.child && typeof msg.child === 'object'
+              ? (msg.child as Record<string, unknown>)
+              : null;
+          const requestedChildId =
+            typeof (msg as { childId?: unknown }).childId === 'string' &&
+            (msg as { childId?: string }).childId!.trim()
+              ? (msg as { childId?: string }).childId!.trim()
+              : typeof rawChildObj?.id === 'string'
+                ? rawChildObj.id.trim()
+                : '';
+
           const cleanSubject = sanitizePlainText(msg.subject, 60);
           const cleanTopic = sanitizePlainText(msg.topic, 120);
           const cleanLang = validateCoachingLanguage(msg.coachingLanguage);
           const cleanUnit = validateCurriculumUnitContext(msg.curriculumUnit);
           const isMasteryCheck = Boolean(msg.isMasteryCheck);
 
-          if (!cleanChild || !cleanSubject || !cleanTopic) {
+          if (!requestedChildId || !cleanSubject || !cleanTopic) {
             clientWs.send(
               JSON.stringify({ type: 'error', message: 'Missing or invalid session metadata.' })
             );
@@ -153,7 +165,7 @@ export function attachLiveVoiceWebSocket(
           const access = await verifyFamilyAccess({
             uid: verified.uid,
             idToken: verified.idToken ?? msg.idToken,
-            childId: cleanChild.id,
+            childId: requestedChildId,
           });
           if (!access.allowed) {
             clientWs.send(
@@ -163,7 +175,26 @@ export function attachLiveVoiceWebSocket(
                   access.reason ?? 'Parental consent and learner verification required.',
               })
             );
-            clientWs.close(access.statusCode === 404 ? 4404 : 4403, 'Family access denied');
+            clientWs.close(
+              access.statusCode === 404 ? 4404 : access.statusCode === 400 ? 4400 : 4403,
+              'Family access denied'
+            );
+            return;
+          }
+
+          const fallbackChild = validateAndSanitizeChild(msg.child, verified.uid);
+          const resolvedChild = access.child
+            ? {
+                ...access.child,
+                speechMode: 'live_conversation' as const,
+              }
+            : fallbackChild;
+
+          if (!resolvedChild) {
+            clientWs.send(
+              JSON.stringify({ type: 'error', message: 'Missing or invalid learner profile.' })
+            );
+            clientWs.close(4400, 'Invalid learner');
             return;
           }
 
@@ -195,7 +226,7 @@ export function attachLiveVoiceWebSocket(
           slotAcquired = true;
 
           liveSession = await providers.live.connectLiveSession({
-            child: cleanChild,
+            child: resolvedChild,
             subject: cleanSubject,
             topic: cleanTopic,
             coachingLanguage: cleanLang,
@@ -268,12 +299,18 @@ export function attachLiveVoiceWebSocket(
           }
         }
       } catch (error) {
-        console.error('WebSocket handler error:', error);
+        const raw = error instanceof Error ? error.message : 'Voice stream error.';
+        const friendlyMessage = isTransientUnavailableError(error)
+          ? 'Live voice is busy right now due to high demand — please switch to Guided Talk or try again shortly.'
+          : /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(raw)
+          ? 'Live voice is taking a short breather due to usage limits. Try Guided Talk or try again shortly.'
+          : raw;
+        console.error('WebSocket handler error:', raw);
         if (clientWs.readyState === WebSocket.OPEN) {
           clientWs.send(
             JSON.stringify({
               type: 'error',
-              message: error instanceof Error ? error.message : 'Voice stream error.',
+              message: friendlyMessage,
             })
           );
         }

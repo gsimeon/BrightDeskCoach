@@ -42,6 +42,24 @@
           "type": "string",
           "maxLength": 40
         },
+        "consentStatus": {
+          "type": "string",
+          "enum": ["accepted", "withdrawn"]
+        },
+        "consentVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "consentPurpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "consentWithdrawnAt": {
+          "type": "string",
+          "maxLength": 40
+        },
         "parentPinHash": {
           "type": "string",
           "maxLength": 160
@@ -243,6 +261,10 @@
         },
         "assessmentTotalCount": {
           "type": "integer"
+        },
+        "masteryAttestation": {
+          "type": "string",
+          "maxLength": 160
         },
         "highlightSummary": {
           "type": "string",

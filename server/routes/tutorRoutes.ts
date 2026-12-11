@@ -6,8 +6,16 @@ import {
   requireAuthenticatedParent,
   verifyFamilyAndChildAccess,
 } from '../auth';
+import type { ChildProfile } from '../../src/types';
+import { isTransientUnavailableError } from '../providers/geminiProvider';
 import { TutorProviderBundle } from '../providers/types';
 import { parseStreamCardBlock } from '../schemas';
+import {
+  AssessmentValidationError,
+  evaluateCuratedAssessment,
+  finalizeSessionAssessment,
+  signMasteryTurnReceipt,
+} from '../services/assessmentService';
 import { checkAndRecordDailyUsage, getDailyUsageSnapshot } from '../usageMonitor';
 import {
   MAX_TEXT_INPUT_LENGTH,
@@ -21,36 +29,89 @@ import {
   validateReadingSpeed,
 } from '../validation';
 
+function extractRequestedChildId(body: Record<string, unknown>): string {
+  if (typeof body.childId === 'string' && body.childId.trim()) {
+    return sanitizePlainText(body.childId, 128);
+  }
+  if (body.child && typeof body.child === 'object') {
+    const rawId = (body.child as Record<string, unknown>).id;
+    if (typeof rawId === 'string' && rawId.trim()) {
+      return sanitizePlainText(rawId, 128);
+    }
+  }
+  return '';
+}
+
+function resolveAuthoritativeChild(
+  accessChild: ChildProfile | undefined,
+  body: Record<string, unknown>,
+  uid: string
+): ChildProfile | null {
+  if (accessChild) {
+    const rawSpeechMode =
+      body.speechMode ??
+      (body.child && typeof body.child === 'object'
+        ? (body.child as Record<string, unknown>).speechMode
+        : undefined);
+    const speechMode =
+      rawSpeechMode === 'live_conversation' || rawSpeechMode === 'patient_turn'
+        ? rawSpeechMode
+        : accessChild.speechMode;
+    return {
+      ...accessChild,
+      speechMode,
+    };
+  }
+  return validateAndSanitizeChild(body.child, uid);
+}
+
 function sendSseEvent(res: express.Response, event: string, payload: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
 }
 
-function findEarlyPhraseSplit(buffer: string, isFirstClause: boolean): number {
-  if (isFirstClause) {
-    const punctMatch = /[.!?,;:—]\s/.exec(buffer);
-    if (punctMatch && punctMatch.index >= 10) {
-      return punctMatch.index + 1;
-    }
-    if (buffer.length >= 28) {
-      const spaceIdx = buffer.indexOf(' ', 22);
-      if (spaceIdx !== -1) {
-        return spaceIdx;
-      }
-    }
-    return -1;
-  }
+function parseTtsRateLimitDelayMs(err: unknown): number | null {
+  const status = (err as { status?: number })?.status;
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const isRateLimit =
+    status === 429 ||
+    /\b429\b|RESOURCE_EXHAUSTED|quota exceeded|rate[- ]limit/i.test(message);
+  if (!isRateLimit) return null;
 
-  const sentenceMatch = /[.!?]\s/.exec(buffer);
-  if (sentenceMatch && sentenceMatch.index >= 12) {
-    return sentenceMatch.index + 1;
-  }
-  if (buffer.length >= 75) {
-    const spaceIdx = buffer.lastIndexOf(' ', 75);
-    if (spaceIdx >= 30) {
-      return spaceIdx;
+  const retryMatch =
+    /retry in (\d+(?:\.\d+)?)s/i.exec(message) ??
+    /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(message);
+  if (retryMatch) {
+    const seconds = Number(retryMatch[1]);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(60_000, Math.max(5_000, Math.ceil(seconds * 1000)));
     }
   }
-  return -1;
+  return 25_000;
+}
+
+function resolveUpstreamErrorResponse(
+  err: unknown,
+  fallbackMessage: string
+): { statusCode: number; userMessage: string; isTransient: boolean } {
+  if (parseTtsRateLimitDelayMs(err) !== null) {
+    return {
+      statusCode: 429,
+      userMessage: 'Coach Sunny needs a short breather — please wait a few seconds and try again.',
+      isTransient: true,
+    };
+  }
+  if (isTransientUnavailableError(err)) {
+    return {
+      statusCode: 503,
+      userMessage: 'Coach Sunny is busy right now due to high demand — please try again in a few seconds.',
+      isTransient: true,
+    };
+  }
+  return {
+    statusCode: 500,
+    userMessage: err instanceof Error ? err.message : fallbackMessage,
+    isTransient: false,
+  };
 }
 
 export interface CreateTutorRouterOptions {
@@ -65,6 +126,7 @@ export function createTutorRouter({
   verifyFamilyAccess = verifyFamilyAndChildAccess,
 }: CreateTutorRouterOptions): express.Router {
   const router = express.Router();
+  let ttsCooldownUntilMs = 0;
 
   const ensureConfigured = (res: express.Response): boolean => {
     if (!providers.isConfigured()) {
@@ -94,18 +156,20 @@ export function createTutorRouter({
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const child = validateAndSanitizeChild(body.child, uid);
+    const childId = extractRequestedChildId(body);
     const subject = sanitizePlainText(body.subject, 60);
     const topic = sanitizePlainText(body.topic, 120);
     const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
-    const curriculumUnit = validateCurriculumUnitContext(body.curriculumUnit);
+    const curriculumUnit = validateCurriculumUnitContext(
+      body.curriculumUnit ?? (typeof body.unitId === 'string' ? { id: body.unitId } : null)
+    );
     const isMasteryCheck = Boolean(body.isMasteryCheck);
     const history = validateHistory(body.history);
     const studentInput = sanitizePlainText(body.studentInput, MAX_TEXT_INPUT_LENGTH);
     const stepNumber = Math.max(1, Math.min(100, Math.round(Number(body.stepNumber) || 1)));
 
-    if (!child || !subject || !topic) {
-      res.status(400).json({ error: 'Missing or invalid learner profile, subject, or topic.' });
+    if (!childId || !subject || !topic) {
+      res.status(400).json({ error: 'Missing or invalid learner identifier, subject, or topic.' });
       return;
     }
 
@@ -125,12 +189,18 @@ export function createTutorRouter({
     const access = await verifyFamilyAccess({
       uid,
       idToken: authUser.idToken,
-      childId: child.id,
+      childId,
     });
     if (!access.allowed) {
       res.status(access.statusCode ?? 403).json({
         error: access.reason ?? 'Parental consent and learner verification required.',
       });
+      return;
+    }
+
+    const child = resolveAuthoritativeChild(access.child, body, uid);
+    if (!child) {
+      res.status(400).json({ error: 'Missing or invalid learner profile.' });
       return;
     }
 
@@ -183,12 +253,32 @@ export function createTutorRouter({
       const ttsJobQueue: Array<AsyncIterable<string>> = [];
       let ttsQueueClosed = false;
       const ttsSignal: { notify: (() => void) | null } = { notify: null };
-      let clausesDispatched = 0;
+      let ttsDispatched = false;
+      let ttsWarningEmitted = false;
 
-      const enqueueTtsPhrase = (phrase: string) => {
-        const clean = phrase.trim();
-        if (!clean || clientDisconnected) return;
-        clausesDispatched += 1;
+      const emitTtsFallbackWarning = (code: 'RATE_LIMIT' | 'TTS_UNAVAILABLE', message: string) => {
+        if (clientDisconnected || ttsWarningEmitted) return;
+        ttsWarningEmitted = true;
+        sendSseEvent(res, 'ttsWarning', {
+          code,
+          fallbackToBrowserVoice: true,
+          message,
+        });
+      };
+
+      const dispatchSingleTts = (replyText: string) => {
+        const clean = replyText.trim().slice(0, MAX_TTS_TEXT_LENGTH);
+        if (!clean || ttsDispatched || clientDisconnected) return;
+        ttsDispatched = true;
+
+        if (Date.now() < ttsCooldownUntilMs) {
+          emitTtsFallbackWarning(
+            'RATE_LIMIT',
+            'Using device voice while cloud voice catches its breath.'
+          );
+          return;
+        }
+
         ttsJobQueue.push(
           providers.speech.streamSpeechPcm({
             text: clean,
@@ -217,11 +307,23 @@ export function createTutorRouter({
               if (data) sendSseEvent(res, 'audio', { data });
             }
           } catch (ttsErr) {
-            console.error('Pipelined TTS chunk error:', ttsErr);
-            if (!clientDisconnected) {
-              sendSseEvent(res, 'ttsWarning', {
-                message: 'Voice read-aloud paused briefly, but Coach Sunny’s message is ready.',
-              });
+            const rateDelayMs = parseTtsRateLimitDelayMs(ttsErr);
+            if (rateDelayMs !== null) {
+              ttsCooldownUntilMs = Math.max(ttsCooldownUntilMs, Date.now() + rateDelayMs);
+              console.warn('TTS rate limit reached; using device voice fallback.');
+              emitTtsFallbackWarning(
+                'RATE_LIMIT',
+                'Using device voice while cloud voice catches its breath.'
+              );
+            } else {
+              console.warn(
+                'TTS stream unavailable; using device voice fallback:',
+                ttsErr instanceof Error ? ttsErr.message : String(ttsErr)
+              );
+              emitTtsFallbackWarning(
+                'TTS_UNAVAILABLE',
+                'Using device voice for read-aloud right now.'
+              );
             }
           }
         }
@@ -243,7 +345,6 @@ export function createTutorRouter({
       let replyStartIndex = -1;
       let replyScanCursor = 0;
       let replyClosed = false;
-      let ttsPendingBuffer = '';
       let emittedReplyText = '';
 
       for await (const delta of llmStream) {
@@ -277,12 +378,8 @@ export function createTutorRouter({
               if (tail) {
                 emittedReplyText += tail;
                 sendSseEvent(res, 'replyDelta', { delta: tail });
-                ttsPendingBuffer += tail;
               }
-              if (ttsPendingBuffer.trim()) {
-                enqueueTtsPhrase(ttsPendingBuffer);
-                ttsPendingBuffer = '';
-              }
+              dispatchSingleTts(emittedReplyText);
             } else {
               let safeEnd = fullOutput.length;
               const lastLt = fullOutput.lastIndexOf('<');
@@ -294,28 +391,11 @@ export function createTutorRouter({
                 replyScanCursor = safeEnd;
                 emittedReplyText += newText;
                 sendSseEvent(res, 'replyDelta', { delta: newText });
-                ttsPendingBuffer += newText;
-
-                let splitAt = findEarlyPhraseSplit(ttsPendingBuffer, clausesDispatched === 0);
-                while (splitAt > 0) {
-                  const phrase = ttsPendingBuffer.slice(0, splitAt);
-                  ttsPendingBuffer = ttsPendingBuffer.slice(splitAt);
-                  enqueueTtsPhrase(phrase);
-                  splitAt = findEarlyPhraseSplit(ttsPendingBuffer, clausesDispatched === 0);
-                }
               }
             }
           }
         }
       }
-
-      if (!replyClosed && ttsPendingBuffer.trim()) {
-        enqueueTtsPhrase(ttsPendingBuffer);
-        ttsPendingBuffer = '';
-      }
-
-      ttsQueueClosed = true;
-      ttsSignal.notify?.();
 
       if (!clientDisconnected) {
         const turnResult = parseStreamCardBlock(fullOutput, emittedReplyText, {
@@ -324,8 +404,20 @@ export function createTutorRouter({
           hadStudentInput: Boolean(resolvedInput),
           isMasteryCheck,
         });
+        if (turnResult.masteryCheck?.assessed) {
+          turnResult.masteryCheck = signMasteryTurnReceipt({
+            uid,
+            childId: child.id,
+            unitId: curriculumUnit?.id,
+            masteryCheck: turnResult.masteryCheck,
+          });
+        }
         sendSseEvent(res, 'turn', turnResult);
+        dispatchSingleTts(emittedReplyText.trim() || turnResult.coachReply);
       }
+
+      ttsQueueClosed = true;
+      ttsSignal.notify?.();
 
       await ttsConsumerPromise;
 
@@ -334,10 +426,15 @@ export function createTutorRouter({
         res.end();
       }
     } catch (error) {
-      console.error('Respond-stream error:', error);
+      const mapped = resolveUpstreamErrorResponse(error, 'Unable to reach Coach Sunny.');
+      if (mapped.isTransient) {
+        console.warn('Respond-stream transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Respond-stream error:', error);
+      }
       if (!clientDisconnected) {
         sendSseEvent(res, 'error', {
-          error: error instanceof Error ? error.message : 'Unable to reach Coach Sunny.',
+          error: mapped.userMessage,
         });
         res.end();
       }
@@ -401,10 +498,27 @@ export function createTutorRouter({
       }
     });
 
+    let sentAudioChunk = false;
     try {
+      if (Date.now() < ttsCooldownUntilMs) {
+        if (!clientDisconnected) {
+          sendSseEvent(res, 'ttsWarning', {
+            code: 'RATE_LIMIT',
+            fallbackToBrowserVoice: true,
+            message: 'Using device voice while cloud voice catches its breath.',
+          });
+          sendSseEvent(res, 'done', {});
+          res.end();
+        }
+        return;
+      }
+
       for await (const data of providers.speech.streamSpeechPcm({ text, readingSpeed })) {
         if (clientDisconnected) break;
-        if (data) sendSseEvent(res, 'audio', { data });
+        if (data) {
+          sentAudioChunk = true;
+          sendSseEvent(res, 'audio', { data });
+        }
       }
 
       if (!clientDisconnected) {
@@ -412,11 +526,32 @@ export function createTutorRouter({
         res.end();
       }
     } catch (error) {
-      console.error('Speak-stream error:', error);
+      const rateDelayMs = parseTtsRateLimitDelayMs(error);
+      if (rateDelayMs !== null) {
+        ttsCooldownUntilMs = Math.max(ttsCooldownUntilMs, Date.now() + rateDelayMs);
+        console.warn('Speak-stream rate limit reached; using device voice fallback.');
+      } else {
+        console.warn(
+          'Speak-stream unavailable:',
+          error instanceof Error ? error.message : String(error)
+        );
+      }
       if (!clientDisconnected) {
-        sendSseEvent(res, 'error', {
-          error: error instanceof Error ? error.message : 'Failed to stream speech.',
-        });
+        if (!sentAudioChunk) {
+          sendSseEvent(res, 'ttsWarning', {
+            code: rateDelayMs !== null ? 'RATE_LIMIT' : 'TTS_UNAVAILABLE',
+            fallbackToBrowserVoice: true,
+            message:
+              rateDelayMs !== null
+                ? 'Using device voice while cloud voice catches its breath.'
+                : 'Using device voice for read-aloud right now.',
+          });
+          sendSseEvent(res, 'done', {});
+        } else {
+          sendSseEvent(res, 'error', {
+            error: error instanceof Error ? error.message : 'Failed to stream speech.',
+          });
+        }
         res.end();
       }
     }
@@ -464,7 +599,8 @@ export function createTutorRouter({
         return;
       }
 
-      const childName = sanitizePlainText(body.childName, 50) || 'the child';
+      const childName =
+        access.child?.name || sanitizePlainText(body.childName, 50) || 'the child';
       const text = await providers.transcription.transcribeAudio({
         audioBase64: audioCheck.audioBase64,
         mimeType: audioCheck.mimeType,
@@ -472,10 +608,13 @@ export function createTutorRouter({
       });
       res.json({ text });
     } catch (error) {
-      console.error('Transcription error:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to transcribe audio.',
-      });
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to transcribe audio.');
+      if (mapped.isTransient) {
+        console.warn('Transcription transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Transcription error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
     }
   });
 
@@ -492,30 +631,38 @@ export function createTutorRouter({
 
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const child = validateAndSanitizeChild(body.child, uid);
+      const childId = extractRequestedChildId(body);
       const subject = sanitizePlainText(body.subject, 60);
       const topic = sanitizePlainText(body.topic, 120);
       const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
-      const curriculumUnit = validateCurriculumUnitContext(body.curriculumUnit);
+      const curriculumUnit = validateCurriculumUnitContext(
+        body.curriculumUnit ?? (typeof body.unitId === 'string' ? { id: body.unitId } : null)
+      );
       const isMasteryCheck = Boolean(body.isMasteryCheck);
       const history = validateHistory(body.history);
       const studentInput = sanitizePlainText(body.studentInput, MAX_TEXT_INPUT_LENGTH);
       const stepNumber = Math.max(1, Math.min(100, Math.round(Number(body.stepNumber) || 1)));
 
-      if (!child || !subject || !topic) {
-        res.status(400).json({ error: 'Missing or invalid child, subject, or topic.' });
+      if (!childId || !subject || !topic) {
+        res.status(400).json({ error: 'Missing or invalid learner identifier, subject, or topic.' });
         return;
       }
 
       const access = await verifyFamilyAccess({
         uid,
         idToken: authUser.idToken,
-        childId: child.id,
+        childId,
       });
       if (!access.allowed) {
         res.status(access.statusCode ?? 403).json({
           error: access.reason ?? 'Parental consent and learner verification required.',
         });
+        return;
+      }
+
+      const child = resolveAuthoritativeChild(access.child, body, uid);
+      if (!child) {
+        res.status(400).json({ error: 'Missing or invalid learner profile.' });
         return;
       }
 
@@ -538,12 +685,23 @@ export function createTutorRouter({
         studentInput: studentInput || undefined,
         stepNumber,
       });
+      if (parsed.masteryCheck?.assessed) {
+        parsed.masteryCheck = signMasteryTurnReceipt({
+          uid,
+          childId: child.id,
+          unitId: curriculumUnit?.id,
+          masteryCheck: parsed.masteryCheck,
+        });
+      }
       res.json(parsed);
     } catch (error) {
-      console.error('Tutor turn error:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to generate tutor turn.',
-      });
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to generate tutor turn.');
+      if (mapped.isTransient) {
+        console.warn('Tutor turn transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Tutor turn error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
     }
   });
 
@@ -595,9 +753,166 @@ export function createTutorRouter({
       const audioBase64 = await providers.speech.synthesizeSpeechWav({ text, readingSpeed });
       res.json({ audioBase64, mimeType: 'audio/wav' });
     } catch (error) {
-      console.error('TTS error:', error);
+      const rateDelayMs = parseTtsRateLimitDelayMs(error);
+      if (rateDelayMs !== null) {
+        ttsCooldownUntilMs = Math.max(ttsCooldownUntilMs, Date.now() + rateDelayMs);
+        console.warn('TTS rate limit reached on /speak.');
+        res.status(429).json({
+          error: 'Cloud voice is catching its breath. Please try again in a few seconds.',
+        });
+        return;
+      }
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to synthesize speech.');
+      if (mapped.isTransient) {
+        console.warn('TTS transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('TTS error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
+    }
+  });
+
+  router.post('/assess', authMiddleware, async (req, res) => {
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
+    const rate = checkRateLimit(`assess:${uid}`, 30, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many assessment submissions. Please pause briefly.' });
+      return;
+    }
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const childId = extractRequestedChildId(body);
+      const unitId = sanitizePlainText(body.unitId, 64);
+      const questionId = sanitizePlainText(body.questionId, 80);
+      const submittedAnswer = sanitizePlainText(body.submittedAnswer, 300);
+
+      if (!childId || !unitId || !questionId || !submittedAnswer) {
+        res.status(400).json({
+          error: 'Learner identifier, curriculum unit, question, and submitted answer are required.',
+        });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
+        return;
+      }
+
+      const resolvedChildId = access.child?.id ?? childId;
+      const result = evaluateCuratedAssessment({
+        uid,
+        childId: resolvedChildId,
+        unitId,
+        questionId,
+        submittedAnswer,
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof AssessmentValidationError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Assessment error:', error);
       res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to synthesize speech.',
+        error: error instanceof Error ? error.message : 'Failed to grade assessment.',
+      });
+    }
+  });
+
+  router.post('/sessions/complete', authMiddleware, async (req, res) => {
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
+    const rate = checkRateLimit(`summarize:${uid}`, 20, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly.' });
+      return;
+    }
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const childId = extractRequestedChildId(body);
+      const subject = sanitizePlainText(body.subject, 60);
+      const topic = sanitizePlainText(body.topic, 120);
+      const unitId = sanitizePlainText(body.unitId, 64) || undefined;
+      const transcript = validateHistory(body.transcript);
+
+      if (!childId || !subject || !topic) {
+        res.status(400).json({ error: 'Missing or invalid learner identifier, subject, or topic.' });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
+        return;
+      }
+
+      const child = resolveAuthoritativeChild(access.child, body, uid);
+      if (!child) {
+        res.status(400).json({ error: 'Missing or invalid learner profile.' });
+        return;
+      }
+
+      const mastery = finalizeSessionAssessment({
+        uid,
+        childId: child.id,
+        unitId,
+        subject,
+        topic,
+        receiptTokens: body.receiptTokens,
+      });
+
+      let highlightSummary = `${child.name} practiced ${topic} with Coach Sunny.`;
+      let nextStepTip = `Continue exploring ${subject} next session.`;
+      let starsAwarded = Math.max(1, Math.min(50, Math.round(Number(body.effortStars) || 1)));
+
+      if (providers.isConfigured()) {
+        try {
+          const summary = await providers.text.summarizeSession({
+            child,
+            subject,
+            topic,
+            transcript,
+          });
+          highlightSummary = summary.highlightSummary || highlightSummary;
+          nextStepTip = summary.nextStepTip || nextStepTip;
+          starsAwarded = Math.max(starsAwarded, summary.starsAwarded || 1);
+        } catch (sumErr) {
+          console.error('Session completion summary fallback used:', sumErr);
+        }
+      }
+
+      res.json({
+        highlightSummary,
+        nextStepTip,
+        starsAwarded,
+        mastery,
+      });
+    } catch (error) {
+      if (error instanceof AssessmentValidationError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Session completion error:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Failed to finalize session.',
       });
     }
   });
@@ -615,25 +930,31 @@ export function createTutorRouter({
 
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const child = validateAndSanitizeChild(body.child, uid);
+      const childId = extractRequestedChildId(body);
       const subject = sanitizePlainText(body.subject, 60);
       const topic = sanitizePlainText(body.topic, 120);
       const transcript = validateHistory(body.transcript);
 
-      if (!child || !subject || !topic) {
-        res.status(400).json({ error: 'Missing or invalid child, subject, or topic.' });
+      if (!childId || !subject || !topic) {
+        res.status(400).json({ error: 'Missing or invalid learner identifier, subject, or topic.' });
         return;
       }
 
       const access = await verifyFamilyAccess({
         uid,
         idToken: authUser.idToken,
-        childId: child.id,
+        childId,
       });
       if (!access.allowed) {
         res.status(access.statusCode ?? 403).json({
           error: access.reason ?? 'Parental consent and learner verification required.',
         });
+        return;
+      }
+
+      const child = resolveAuthoritativeChild(access.child, body, uid);
+      if (!child) {
+        res.status(400).json({ error: 'Missing or invalid learner profile.' });
         return;
       }
 
@@ -645,10 +966,13 @@ export function createTutorRouter({
       });
       res.json(summary);
     } catch (error) {
-      console.error('Summarize error:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to summarize session.',
-      });
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to summarize session.');
+      if (mapped.isTransient) {
+        console.warn('Summarize transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Summarize error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
     }
   });
 

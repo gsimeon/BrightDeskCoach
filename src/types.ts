@@ -7,6 +7,8 @@ export type LevelBand = 'nursery' | 'primary' | 'jss' | 'sss' | 'adaptive';
 export type MasteryStatus = 'not_assessed' | 'developing' | 'proficient' | 'mastered';
 export type CurriculumTerm = 'Term 1' | 'Term 2' | 'Term 3' | 'Continuous';
 
+export type ConsentStatus = 'accepted' | 'withdrawn';
+
 export interface FamilyProfile {
   ownerId: string;
   displayName: string;
@@ -15,6 +17,10 @@ export interface FamilyProfile {
   seededStarterProfiles: boolean;
   consentAccepted?: boolean;
   consentAcceptedAt?: string;
+  consentStatus?: ConsentStatus;
+  consentVersion?: string;
+  consentPurpose?: string;
+  consentWithdrawnAt?: string;
   parentPinHash?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -50,6 +56,7 @@ export interface MasteryCheckResult {
   status: MasteryStatus;
   score: number; // 0-100 rubric score for this turn when assessed
   evidenceNote: string;
+  receiptToken?: string;
 }
 
 export interface CurriculumAssessmentQuestion {
@@ -113,6 +120,7 @@ export interface CoachingSession {
   masteryScore?: number;
   assessmentPassedCount?: number;
   assessmentTotalCount?: number;
+  masteryAttestation?: string;
   highlightSummary: string;
   nextStepTip: string;
   createdAtIso?: string;

@@ -47,8 +47,9 @@ export function ParentalConsentCard({
 
         <p className="text-sm text-slate-600 leading-relaxed">
           BrightDesk Coach uses Google Gemini to power live voice conversations, speech
-          transcription, and gentle read-aloud lessons. As the signed-in parent or guardian, please
-          confirm how your family&apos;s data is handled:
+          transcription, and gentle read-aloud lessons (Consent policy version{' '}
+          <span className="font-mono-num font-semibold text-slate-800">2026-12-v1</span>). As the
+          signed-in parent or guardian, please confirm how your family&apos;s data is handled:
         </p>
 
         <ul className="space-y-3 bg-[#FAFBFD] border border-slate-200 rounded-2xl p-5 text-sm text-slate-700">

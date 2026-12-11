@@ -6,12 +6,19 @@ This specification documents the engineering remediation applied across the Brig
 
 ## 1. Backend Security, AI Abstraction & Quota Protection
 
-### `server/auth.ts`
-- **Responsibility**: Firebase config resolution (`FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` env overrides with fallback to `firebase-applet-config.json`), Bearer ID token verification, Firestore REST-backed parental consent and child ownership verification (`verifyFamilyAndChildAccess` using the caller's verified `Authorization: Bearer <idToken>` so `firestore.rules` is enforced server-side without Admin SDK IAM dependency), sliding-window per-UID rate limiting, and concurrent live WebSocket slot tracking.
-- **Disposition**: Updated.
-- **Changes**: Implemented `loadFirebaseConfig`, `verifyFirebaseIdToken`, `verifyFamilyAndChildAccess`, `requireAuthenticatedParent`, `checkRateLimit`, `acquireLiveSlot`, and `releaseLiveSlot`.
+### `server/auth.ts`, `server/services/consentService.ts` & `server/services/learnerAccessService.ts`
+- **Responsibility**: Firebase config resolution (`FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` env overrides with fallback to `firebase-applet-config.json`), Bearer ID token verification, dedicated parental consent lifecycle verification (`consentService.ts` enforcing `consentAccepted === true` and rejecting `consentStatus === 'withdrawn'` while preserving backward compatibility for legacy `consentAccepted: true` records), authoritative Firestore learner ownership & profile parsing (`learnerAccessService.ts`), sliding-window per-UID rate limiting, and concurrent live WebSocket slot tracking.
+- **Disposition**: Updated / Added (`consentService.ts`, `learnerAccessService.ts`).
+- **Changes**: Extracted consent and learner access checks into dedicated services used by `verifyFamilyAndChildAccess`; server routes and `/ws/live` accept `childId` and prefer the authoritative Firestore `ChildProfile` over client-submitted fields.
 - **Dependencies**: `firebase-admin`, `firebase-applet-config.json`, Firestore REST API v1.
-- **Acceptance Criteria & Tests**: Unauthenticated requests return `401` (`tests/routes.test.ts`); missing consent or unowned child profiles return `403`/`404` (`tests/familyAccess.test.ts`, `tests/routes.test.ts`, `tests/wsAuth.test.ts`).
+- **Acceptance Criteria & Tests**: Unauthenticated requests return `401` (`tests/routes.test.ts`); withdrawn/missing consent or unowned child profiles return `403`/`404` and authoritative Firestore profiles override client claims (`tests/familyAccess.test.ts`, `tests/routes.test.ts`, `tests/wsAuth.test.ts`).
+
+### `server/services/assessmentService.ts`
+- **Responsibility**: Server-side grading of curated curriculum checks, HMAC-SHA256 signed mastery turn receipts (`signMasteryTurnReceipt`), replay/tamper/cross-child receipt verification, and authoritative session mastery calculation & `masteryAttestation` issuance (`finalizeSessionAssessment`).
+- **Disposition**: Added.
+- **Changes**: Moved curated grading and final mastery status/score derivation out of `CoachingStudio.tsx` onto the backend (`/api/tutor/assess` and `/api/tutor/sessions/complete`), preventing duplicate-token replay inflation and cross-learner receipt reuse.
+- **Note on Starter Tier**: While `firestore.rules` enforces structural mastery invariants and immutable session creation, full IAM write-isolation moving session writes exclusively to a privileged backend requires upgrading beyond the Google-hosted Starter Tier to a user-owned Blaze project.
+- **Acceptance Criteria & Tests**: Curated grading, answer normalization, signature tampering, cross-child theft, duplicate replay rejection, and `masteryAttestation` verification covered in `tests/assessmentService.test.ts` and `tests/routes.test.ts`.
 
 ### `server/usageMonitor.ts`
 - **Responsibility**: Daily per-parent AI request quota tracking and cost protection across text turns, speech synthesis streams, audio transcription, and live sessions.
@@ -37,9 +44,9 @@ This specification documents the engineering remediation applied across the Brig
 ### `server/routes/tutorRoutes.ts`, `server/ws/liveBridge.ts` & `server.ts`
 - **Responsibility**: Express router (`/api/tutor/*`), Live Voice WebSocket bridge (`/ws/live`), and HTTP server bootstrap (`x-powered-by` disabled) with Vite middleware/static serving.
 - **Disposition**: Hardened (`server.ts`, `tutorRoutes.ts`, `liveBridge.ts`).
-- **Changes**: Enforced Firebase auth, parental consent (`families/{uid}.consentAccepted === true`), and child ownership (`families/{uid}/children/{childId}.ownerId === uid`) before quota consumption, SSE headers, or Live WebSocket slot acquisition; enforced rate limits, daily quotas, input validation, and SSE phrase-level TTS streaming (`res.on('close')` guarded by `!res.writableEnded`).
-- **Dependencies**: `server/auth.ts`, `server/usageMonitor.ts`, `server/providers/*`.
-- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/summarize`, `GET /usage`, parental consent/child ownership enforcement (`403`/`404` HTTP and `4403`/`4404` WS), and `/ws/live` auth (`4401` on missing/invalid tokens, `4429` daily quota) verified in `tests/routes.test.ts`, `tests/familyAccess.test.ts`, `tests/usageMonitor.test.ts`, and `tests/wsAuth.test.ts`.
+- **Changes**: Enforced Firebase auth, active parental consent (`consentStatus !== 'withdrawn'` and `consentAccepted === true`), authoritative Firestore learner resolution, and child ownership before quota consumption, SSE headers, or Live WebSocket slot acquisition; added `/assess` and `/sessions/complete`; enforced rate limits, daily quotas, input validation, and SSE phrase-level TTS streaming.
+- **Dependencies**: `server/auth.ts`, `server/services/*`, `server/usageMonitor.ts`, `server/providers/*`.
+- **Acceptance Criteria & Tests**: Authenticated SSE `/respond-stream`, `/turn`, `/assess`, `/sessions/complete`, `/summarize`, `GET /usage`, parental consent/child ownership enforcement (`403`/`404` HTTP and `4403`/`4404` WS), and `/ws/live` auth (`4401` on missing/invalid tokens, `4429` daily quota) verified in `tests/routes.test.ts`, `tests/familyAccess.test.ts`, `tests/assessmentService.test.ts`, `tests/usageMonitor.test.ts`, and `tests/wsAuth.test.ts`.
 
 ---
 

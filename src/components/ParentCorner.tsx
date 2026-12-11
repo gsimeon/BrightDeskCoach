@@ -46,6 +46,7 @@ interface ParentCornerProps {
   onSaveFamilyPrefs: (displayName: string, mode: CurriculumLabelMode) => Promise<void>;
   onSaveChildTuning: (updatedChild: ChildProfile) => Promise<void>;
   onAcceptConsent: () => Promise<void>;
+  onWithdrawConsent: () => Promise<void>;
   onSaveParentPinHash: (pinHash: string) => Promise<void>;
   onClearChildHistory: (childId: string) => Promise<void>;
   onDeleteChildProfile: (childId: string) => Promise<void>;
@@ -61,6 +62,7 @@ export function ParentCorner({
   onSaveFamilyPrefs,
   onSaveChildTuning,
   onAcceptConsent,
+  onWithdrawConsent,
   onSaveParentPinHash,
   onClearChildHistory,
   onDeleteChildProfile,
@@ -84,6 +86,8 @@ export function ParentCorner({
   const [savingPin, setSavingPin] = useState(false);
   const [pinMessage, setPinMessage] = useState<string | null>(null);
   const [recordingConsent, setRecordingConsent] = useState(false);
+  const [confirmWithdrawConsent, setConfirmWithdrawConsent] = useState(false);
+  const [withdrawingConsent, setWithdrawingConsent] = useState(false);
   const [confirmClearChildId, setConfirmClearChildId] = useState<string | null>(null);
   const [clearingChild, setClearingChild] = useState(false);
   const [confirmDeleteChildId, setConfirmDeleteChildId] = useState<string | null>(null);
@@ -212,11 +216,28 @@ export function ParentCorner({
     setPrivacyNotice(null);
     try {
       await onAcceptConsent();
+      setConfirmWithdrawConsent(false);
       setPrivacyNotice('Parental consent recorded for your family studio.');
     } catch (err) {
       setPrivacyNotice(err instanceof Error ? err.message : 'Unable to save consent.');
     } finally {
       setRecordingConsent(false);
+    }
+  }
+
+  async function handleConfirmWithdrawConsent() {
+    setWithdrawingConsent(true);
+    setPrivacyNotice(null);
+    try {
+      await onWithdrawConsent();
+      setConfirmWithdrawConsent(false);
+      setPrivacyNotice(
+        'Parental AI consent withdrawn. Voice and AI coaching sessions are now paused until consent is accepted again.'
+      );
+    } catch (err) {
+      setPrivacyNotice(err instanceof Error ? err.message : 'Unable to withdraw consent.');
+    } finally {
+      setWithdrawingConsent(false);
     }
   }
 
@@ -491,15 +512,21 @@ export function ParentCorner({
                     family.consentAccepted ? 'text-emerald-700' : 'text-amber-700'
                   }`}
                 >
-                  {family.consentAccepted ? 'Accepted' : 'Not yet accepted'}
+                  {family.consentAccepted
+                    ? 'Accepted'
+                    : family.consentStatus === 'withdrawn'
+                      ? 'Withdrawn'
+                      : 'Not yet accepted'}
                 </span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 {family.consentAccepted && family.consentAcceptedAt
-                  ? `Recorded on ${new Date(family.consentAcceptedAt).toLocaleDateString()}. Children only share lesson context and pacing preferences.`
-                  : 'Consent is required before any child starts a live or voice coaching session.'}
+                  ? `Accepted on ${new Date(family.consentAcceptedAt).toLocaleDateString()} (Version ${family.consentVersion ?? '2026-12-v1'} · ${family.consentPurpose ?? 'ai_voice_and_tutoring'}).`
+                  : family.consentStatus === 'withdrawn' && family.consentWithdrawnAt
+                    ? `Withdrawn on ${new Date(family.consentWithdrawnAt).toLocaleDateString()}. AI tutoring and voice sessions are blocked until you re-accept consent.`
+                    : 'Consent is required before any child starts a live or voice coaching session.'}
               </p>
-              {!family.consentAccepted && (
+              {!family.consentAccepted ? (
                 <button
                   type="button"
                   onClick={() => void handleGrantConsent()}
@@ -507,7 +534,41 @@ export function ParentCorner({
                   className="min-h-[38px] px-4 py-1.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   {recordingConsent && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                  <span>Give Parental Consent</span>
+                  <span>
+                    {family.consentStatus === 'withdrawn'
+                      ? 'Re-accept Parental Consent'
+                      : 'Give Parental Consent'}
+                  </span>
+                </button>
+              ) : confirmWithdrawConsent ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={withdrawingConsent}
+                    onClick={() => void handleConfirmWithdrawConsent()}
+                    className="min-h-[36px] px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {withdrawingConsent && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>Confirm Withdraw Consent</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={withdrawingConsent}
+                    onClick={() => setConfirmWithdrawConsent(false)}
+                    className="min-h-[36px] px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmWithdrawConsent(true)}
+                  className="min-h-[36px] px-3.5 py-1.5 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-amber-800 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  Withdraw AI Consent
                 </button>
               )}
             </div>

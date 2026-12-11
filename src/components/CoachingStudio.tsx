@@ -2,7 +2,9 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Award,
+  BookOpen,
   CheckCircle2,
+  Film,
   Languages,
   Loader2,
   Mic,
@@ -18,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BadgeDefinition, evaluateNewlyUnlockedBadges } from '../data/badges';
 import { formatClassLevel, getSubjectSuggestionsForChild } from '../data/curriculum';
+import { resolveLessonMedia, topicHasVideoLesson } from '../data/lessonMedia';
 import {
   CURRICULUM_CATALOG_VERSION,
   CURRICULUM_SOURCE,
@@ -32,6 +35,7 @@ import {
   WavAudioPlayer,
 } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
+import { readSseStream } from '../lib/sseStream';
 import {
   ChildProfile,
   CoachingLanguage,
@@ -45,6 +49,7 @@ import {
   TutorTurnResponse,
 } from '../types';
 import { ChildAvatar } from './ChildAvatar';
+import { LessonVideoPlayer } from './LessonVideoPlayer';
 
 interface CoachingStudioProps {
   child: ChildProfile;
@@ -69,6 +74,7 @@ interface CoachingStudioProps {
     masteryScore?: number;
     assessmentPassedCount?: number;
     assessmentTotalCount?: number;
+    masteryAttestation?: string;
     highlightSummary: string;
     nextStepTip: string;
     earnedBadges?: string[];
@@ -87,10 +93,15 @@ export function CoachingStudio({
 }: CoachingStudioProps) {
   const suggestions = getSubjectSuggestionsForChild(child);
 
+  const normalizeSpeechMode = (mode?: SpeechMode): SpeechMode =>
+    mode === 'live_conversation' ? 'live_conversation' : 'patient_turn';
+
   const [selectedSubject, setSelectedSubject] = useState(suggestions[0].subject);
   const [selectedTopic, setSelectedTopic] = useState(suggestions[0].topics[0]);
   const [customTopic, setCustomTopic] = useState('');
-  const [speechMode, setSpeechMode] = useState<SpeechMode>(child.speechMode);
+  const [speechMode, setSpeechMode] = useState<SpeechMode>(() =>
+    normalizeSpeechMode(child.speechMode)
+  );
   const [coachingLanguage, setCoachingLanguage] = useState<CoachingLanguage>('english');
   const [isMasteryCheck, setIsMasteryCheck] = useState(false);
   const [curatedQuestionIdx, setCuratedQuestionIdx] = useState(0);
@@ -106,6 +117,13 @@ export function CoachingStudio({
   const [micMuted, setMicMuted] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
   const [savedSummary, setSavedSummary] = useState<CoachingSession | null>(null);
+  const [stageViewMode, setStageViewMode] = useState<'picture' | 'video'>(() =>
+    (child.age <= 7 || child.visualSupportLevel === 'high_visual') &&
+    topicHasVideoLesson(suggestions[0].subject, suggestions[0].topics[0], 'english')
+      ? 'video'
+      : 'picture'
+  );
+  const [lessonImageFailed, setLessonImageFailed] = useState(false);
 
   const [stageCard, setStageCard] = useState<StageCard>({
     title: `Ready for ${child.name}`,
@@ -135,12 +153,14 @@ export function CoachingStudio({
   const [streamingCoachReply, setStreamingCoachReply] = useState('');
   const [unlockedBadgesBanner, setUnlockedBadgesBanner] = useState<BadgeDefinition[]>([]);
   const activeAbortRef = useRef<AbortController | null>(null);
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const knownBadgesRef = useRef<string[]>(child.earnedBadges ?? []);
   const sessionStarsRef = useRef(0);
   const masteryPassedRef = useRef(0);
   const masteryTotalRef = useRef(0);
   const masteryScoreSumRef = useRef(0);
+  const masteryReceiptsRef = useRef<string[]>([]);
+  const activeCuratedQuestionRef = useRef<{ unitId: string; questionId: string } | null>(null);
   const childTurnsCountRef = useRef(0);
   const selectedSubjectRef = useRef(selectedSubject);
   const coachingLanguageRef = useRef(coachingLanguage);
@@ -164,7 +184,18 @@ export function CoachingStudio({
   }, [coachingLanguage]);
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (
+      messages.length === 0 &&
+      !liveCoachCaption &&
+      !liveChildCaption &&
+      !streamingCoachReply
+    ) {
+      return;
+    }
+    const container = transcriptContainerRef.current;
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    }
   }, [messages, liveCoachCaption, liveChildCaption, streamingCoachReply]);
 
   useEffect(() => {
@@ -181,7 +212,7 @@ export function CoachingStudio({
     const first = getSubjectSuggestionsForChild(child)[0];
     setSelectedSubject(first.subject);
     setSelectedTopic(first.topics[0]);
-    setSpeechMode(child.speechMode);
+    setSpeechMode(normalizeSpeechMode(child.speechMode));
     setCoachingLanguage('english');
     setSessionStarted(false);
     setStudioState('idle');
@@ -195,6 +226,8 @@ export function CoachingStudio({
     masteryPassedRef.current = 0;
     masteryTotalRef.current = 0;
     masteryScoreSumRef.current = 0;
+    masteryReceiptsRef.current = [];
+    activeCuratedQuestionRef.current = null;
     childTurnsCountRef.current = 0;
     setSessionStars(0);
     setMasteryPassed(0);
@@ -203,6 +236,13 @@ export function CoachingStudio({
     setCuratedQuestionIdx(0);
     setSavedSummary(null);
     setErrorMsg(null);
+    setLessonImageFailed(false);
+    setStageViewMode(
+      (child.age <= 7 || child.visualSupportLevel === 'high_visual') &&
+        topicHasVideoLesson(first.subject, first.topics[0], 'english')
+        ? 'video'
+        : 'picture'
+    );
     setStageCard({
       title: `Ready for ${child.name}`,
       promptDisplay: `Choose a topic above and tap "Start Lesson" to meet Coach Sunny!`,
@@ -214,6 +254,16 @@ export function CoachingStudio({
       stepLabel: 'Welcome Desk',
     });
   }, [child.id]);
+
+  useEffect(() => {
+    setLessonImageFailed(false);
+    const hasVideo = topicHasVideoLesson(selectedSubject, selectedTopic, coachingLanguage);
+    if (!hasVideo) {
+      setStageViewMode('picture');
+    } else if ((child.age <= 7 || child.visualSupportLevel === 'high_visual') && !sessionStarted) {
+      setStageViewMode('video');
+    }
+  }, [selectedSubject, selectedTopic, coachingLanguage, child.age, child.visualSupportLevel]);
 
   function evaluateAndGrantBadges(options?: {
     isFinishing?: boolean;
@@ -252,10 +302,49 @@ export function CoachingStudio({
     return knownBadgesRef.current;
   }
 
+  function speakWithBrowserFallback(
+    text: string,
+    lang: CoachingLanguage,
+    readingSpeed: ChildProfile['readingSpeed'],
+    onEnd?: () => void
+  ): boolean {
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      return false;
+    }
+    const clean = text.trim();
+    if (!clean) return false;
+
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.lang =
+        lang === 'french' ? 'fr-FR' : lang === 'spanish' ? 'es-ES' : 'en-US';
+      utterance.rate =
+        readingSpeed === 'gentle' ? 0.85 : readingSpeed === 'brisk' ? 1.12 : 0.98;
+      utterance.onend = () => onEnd?.();
+      utterance.onerror = () => onEnd?.();
+      window.speechSynthesis.speak(utterance);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function cleanupAllAudioAndSocket() {
     if (activeAbortRef.current) {
       activeAbortRef.current.abort();
       activeAbortRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore speechSynthesis cancel errors
+      }
     }
     wavPlayerRef.current?.stop();
     pcmPlayerRef.current?.close();
@@ -304,62 +393,29 @@ export function CoachingStudio({
     }
   }
 
-  async function readSseStream(
-    response: Response,
-    onEvent: (eventName: string, data: Record<string, unknown>) => void
-  ): Promise<void> {
-    const reader = response.body?.getReader();
-    if (!reader) {
-      throw new Error('Streaming response body unavailable.');
-    }
-
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of block.split('\n')) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trim());
-          }
-        }
-
-        if (dataLines.length > 0) {
-          try {
-            const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-            onEvent(eventName, parsed);
-          } catch {
-            // ignore malformed frame
-          }
-        }
-        boundary = buffer.indexOf('\n\n');
-      }
-    }
-  }
-
   async function speakTextWithCoachVoice(text: string) {
     if (!text.trim()) return;
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+
     pcmPlayerRef.current?.resetTurn();
     pcmPlayerRef.current?.setOnDrain(() => {
       setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
     });
     setStudioState('speaking');
+    setErrorMsg(null);
+
+    let receivedAudio = false;
+    let usedBrowserFallback = false;
 
     try {
       const idToken = await getAuthIdToken();
@@ -379,20 +435,56 @@ export function CoachingStudio({
 
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (
+          res.status === 429 &&
+          speakWithBrowserFallback(text, coachingLanguageRef.current, child.readingSpeed, () => {
+            setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+          })
+        ) {
+          return;
+        }
         throw new Error(data.error || 'Could not generate voice audio.');
       }
 
       await readSseStream(res, (eventName, payload) => {
         if (eventName === 'audio' && typeof payload.data === 'string') {
-          pcmPlayerRef.current?.enqueueBase64Pcm24k(payload.data);
+          receivedAudio = true;
+          try {
+            pcmPlayerRef.current?.enqueueBase64Pcm24k(payload.data);
+          } catch {
+            // ignore client audio decode glitches so UI recovers cleanly
+          }
+        } else if (eventName === 'ttsWarning') {
+          if (
+            !receivedAudio &&
+            payload.fallbackToBrowserVoice &&
+            speakWithBrowserFallback(text, coachingLanguageRef.current, child.readingSpeed, () => {
+              setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+            })
+          ) {
+            usedBrowserFallback = true;
+          } else if (!usedBrowserFallback && typeof payload.message === 'string') {
+            setErrorMsg(payload.message);
+          }
         } else if (eventName === 'error' && typeof payload.error === 'string') {
           throw new Error(payload.error);
         }
       });
 
-      pcmPlayerRef.current?.markStreamEnded();
+      if (receivedAudio) {
+        pcmPlayerRef.current?.markStreamEnded();
+      } else if (!usedBrowserFallback) {
+        setStudioState('idle');
+      }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
+      if (
+        speakWithBrowserFallback(text, coachingLanguageRef.current, child.readingSpeed, () => {
+          setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+        })
+      ) {
+        return;
+      }
       setStudioState('idle');
       setErrorMsg(err instanceof Error ? err.message : 'Audio read-aloud paused.');
     }
@@ -400,7 +492,8 @@ export function CoachingStudio({
 
   async function runPatientTurn(
     studentInput?: string,
-    audioPayload?: { audioBase64: string; mimeType: string }
+    audioPayload?: { audioBase64: string; mimeType: string },
+    overrideMasteryCheck?: boolean
   ) {
     setErrorMsg(null);
     setStreamingCoachReply('');
@@ -409,6 +502,14 @@ export function CoachingStudio({
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
 
     pcmPlayerRef.current?.resetTurn();
     pcmPlayerRef.current?.setOnDrain(() => {
@@ -432,6 +533,8 @@ export function CoachingStudio({
       const idToken = await getAuthIdToken();
       const childLevelBand = inferLevelBandFromChild(child);
       const activeUnit = findCurriculumUnit(selectedSubject, selectedTopic, childLevelBand);
+      const effectiveMasteryCheck =
+        overrideMasteryCheck !== undefined ? overrideMasteryCheck : isMasteryCheck;
       const res = await fetch('/api/tutor/respond-stream', {
         method: 'POST',
         headers: {
@@ -439,12 +542,14 @@ export function CoachingStudio({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          child,
+          childId: child.id,
+          speechMode,
           subject: selectedSubject,
           topic: selectedTopic,
           coachingLanguage,
           curriculumUnit: activeUnit,
-          isMasteryCheck,
+          unitId: activeUnit?.id,
+          isMasteryCheck: effectiveMasteryCheck,
           history: nextMessages,
           studentInput,
           audioBase64: audioPayload?.audioBase64,
@@ -461,6 +566,25 @@ export function CoachingStudio({
 
       let receivedTurn = false;
       let receivedAudio = false;
+      let turnCoachReply = '';
+      let streamingTextBuffer = '';
+      let ttsFallbackRequested = false;
+      let ttsWarningMessage: string | null = null;
+      let usedBrowserFallback = false;
+
+      const tryBrowserFallback = () => {
+        if (receivedAudio || usedBrowserFallback) return;
+        const replyToSpeak = (turnCoachReply || streamingTextBuffer).trim();
+        if (!replyToSpeak) return;
+        usedBrowserFallback = speakWithBrowserFallback(
+          replyToSpeak,
+          coachingLanguageRef.current,
+          child.readingSpeed,
+          () => {
+            setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+          }
+        );
+      };
 
       await readSseStream(res, (eventName, payload) => {
         if (eventName === 'transcript' && typeof payload.text === 'string') {
@@ -473,6 +597,7 @@ export function CoachingStudio({
           };
           setMessages((prev) => [...prev, childEntry]);
         } else if (eventName === 'replyDelta' && typeof payload.delta === 'string') {
+          streamingTextBuffer += payload.delta;
           setStreamingCoachReply((prev) => prev + payload.delta);
           setSessionStarted(true);
           setStudioState('speaking');
@@ -480,6 +605,7 @@ export function CoachingStudio({
           receivedTurn = true;
           setStreamingCoachReply('');
           const data = payload as unknown as TutorTurnResponse;
+          turnCoachReply = data.coachReply || streamingTextBuffer;
           if (data.stageCard) {
             setStageCard(data.stageCard);
           }
@@ -488,6 +614,9 @@ export function CoachingStudio({
             setSessionStars(sessionStarsRef.current);
           }
           if (data.masteryCheck?.assessed) {
+            if (data.masteryCheck.receiptToken) {
+              masteryReceiptsRef.current.push(data.masteryCheck.receiptToken);
+            }
             masteryTotalRef.current += 1;
             masteryScoreSumRef.current += data.masteryCheck.score;
             if (data.masteryCheck.objectiveMet) {
@@ -510,12 +639,27 @@ export function CoachingStudio({
           setSessionStarted(true);
           setStudioState('speaking');
           evaluateAndGrantBadges();
+          if (ttsFallbackRequested) {
+            tryBrowserFallback();
+          }
         } else if (eventName === 'audio' && typeof payload.data === 'string') {
           receivedAudio = true;
           setStudioState('speaking');
-          pcmPlayerRef.current?.enqueueBase64Pcm24k(payload.data);
-        } else if (eventName === 'ttsWarning' && typeof payload.message === 'string') {
-          setErrorMsg(payload.message);
+          try {
+            pcmPlayerRef.current?.enqueueBase64Pcm24k(payload.data);
+          } catch {
+            // keep text lesson flowing even if browser audio playback is blocked
+          }
+        } else if (eventName === 'ttsWarning') {
+          ttsFallbackRequested = Boolean(payload.fallbackToBrowserVoice);
+          ttsWarningMessage =
+            typeof payload.message === 'string' ? payload.message : null;
+          if (ttsFallbackRequested) {
+            tryBrowserFallback();
+          }
+          if (!usedBrowserFallback && !ttsFallbackRequested && ttsWarningMessage) {
+            setErrorMsg(ttsWarningMessage);
+          }
         } else if (eventName === 'error' && typeof payload.error === 'string') {
           throw new Error(payload.error);
         }
@@ -523,9 +667,10 @@ export function CoachingStudio({
 
       if (receivedAudio) {
         pcmPlayerRef.current?.markStreamEnded();
-      } else if (receivedTurn) {
-        setStudioState('idle');
-      } else {
+      } else if (!usedBrowserFallback) {
+        if (ttsFallbackRequested && ttsWarningMessage) {
+          setErrorMsg(ttsWarningMessage);
+        }
         setStudioState('idle');
       }
     } catch (err) {
@@ -622,6 +767,11 @@ export function CoachingStudio({
 
     try {
       const idToken = await getAuthIdToken();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          'Microphone access is unavailable here. Switch to Patient Voice or type your answer below.'
+        );
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -637,6 +787,11 @@ export function CoachingStudio({
 
       const inputCtx = new AudioContext({ sampleRate: 16000 });
       liveInputCtxRef.current = inputCtx;
+      if (inputCtx.state === 'suspended') {
+        await inputCtx.resume().catch(() => {
+          // ignore autoplay restriction
+        });
+      }
       const source = inputCtx.createMediaStreamSource(stream);
       const processor = inputCtx.createScriptProcessor(2048, 1, 1);
       liveProcessorRef.current = processor;
@@ -652,6 +807,9 @@ export function CoachingStudio({
         liveWsRef.current.send(JSON.stringify({ type: 'audio', data: base64 }));
       };
 
+      let receivedReady = false;
+      let receivedWsError = false;
+
       ws.onopen = () => {
         const band = inferLevelBandFromChild(child);
         const unit = findCurriculumUnit(selectedSubject, selectedTopic, band);
@@ -659,7 +817,7 @@ export function CoachingStudio({
           JSON.stringify({
             type: 'init',
             idToken,
-            child,
+            childId: child.id,
             subject: selectedSubject,
             topic: selectedTopic,
             coachingLanguage,
@@ -670,20 +828,30 @@ export function CoachingStudio({
       };
 
       ws.onmessage = (event) => {
-        const msg = JSON.parse(event.data) as {
+        let msg: {
           type: string;
           data?: string;
           text?: string;
           message?: string;
           stageCard?: StageCard;
         };
+        try {
+          msg = JSON.parse(event.data) as typeof msg;
+        } catch {
+          return;
+        }
 
         if (msg.type === 'ready') {
+          receivedReady = true;
           setSessionStarted(true);
           setStudioState('live_connected');
         } else if (msg.type === 'audio' && msg.data) {
           setStudioState('speaking');
-          pcmPlayerRef.current?.enqueueBase64Pcm24k(msg.data);
+          try {
+            pcmPlayerRef.current?.enqueueBase64Pcm24k(msg.data);
+          } catch {
+            // keep live transcript active even if playback is blocked
+          }
         } else if (msg.type === 'inputTranscript' && msg.text) {
           liveChildBufferRef.current += msg.text;
           setLiveChildCaption(liveChildBufferRef.current);
@@ -741,6 +909,7 @@ export function CoachingStudio({
           evaluateAndGrantBadges();
           setStudioState('live_connected');
         } else if (msg.type === 'error') {
+          receivedWsError = true;
           setErrorMsg(msg.message || 'Live voice connection encountered an issue.');
           setStudioState('idle');
         } else if (msg.type === 'closed') {
@@ -749,15 +918,33 @@ export function CoachingStudio({
       };
 
       ws.onerror = () => {
+        receivedWsError = true;
         setErrorMsg(
           'Could not establish live voice stream. Switching to Patient Voice works anytime!'
         );
         setStudioState('idle');
       };
-    } catch {
+
+      ws.onclose = () => {
+        if (!receivedReady && !receivedWsError) {
+          setErrorMsg(
+            'Live voice connection closed before starting. You can switch to Patient Voice or try again.'
+          );
+        }
+        setStudioState((prev) => (prev === 'thinking' || prev === 'live_connected' ? 'idle' : prev));
+      };
+    } catch (err) {
+      cleanupAllAudioAndSocket();
       setStudioState('idle');
+      const rawMsg = err instanceof Error ? err.message : '';
+      const isPermissionOrMicErr =
+        (err as { name?: string })?.name === 'NotAllowedError' ||
+        (err as { name?: string })?.name === 'NotFoundError' ||
+        (err as { name?: string })?.name === 'NotReadableError';
       setErrorMsg(
-        'Microphone access is needed for live voice. You can also switch to Patient Voice or tap answer cards.'
+        isPermissionOrMicErr || !rawMsg
+          ? 'Microphone access is needed for live voice. You can also switch to Patient Voice or tap answer cards.'
+          : rawMsg
       );
     }
   }
@@ -809,6 +996,58 @@ export function CoachingStudio({
     const clean = answerText.trim();
     if (!clean) return;
     setTextDraft('');
+    setErrorMsg(null);
+
+    const curatedCtx = activeCuratedQuestionRef.current;
+    if (curatedCtx) {
+      setStudioState('thinking');
+      try {
+        const idToken = await getAuthIdToken();
+        const assessRes = await fetch('/api/tutor/assess', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            childId: child.id,
+            unitId: curatedCtx.unitId,
+            questionId: curatedCtx.questionId,
+            submittedAnswer: clean,
+          }),
+        });
+
+        const assessData = (await assessRes.json().catch(() => ({}))) as {
+          error?: string;
+          masteryCheck?: {
+            assessed: boolean;
+            objectiveMet: boolean;
+            score: number;
+            receiptToken?: string;
+          };
+        };
+
+        if (!assessRes.ok || !assessData.masteryCheck?.assessed) {
+          throw new Error(assessData.error || 'Could not verify mastery check answer.');
+        }
+
+        activeCuratedQuestionRef.current = null;
+        if (assessData.masteryCheck.receiptToken) {
+          masteryReceiptsRef.current.push(assessData.masteryCheck.receiptToken);
+        }
+        masteryTotalRef.current += 1;
+        masteryScoreSumRef.current += assessData.masteryCheck.score;
+        if (assessData.masteryCheck.objectiveMet) {
+          masteryPassedRef.current += 1;
+        }
+        setMasteryTotal(masteryTotalRef.current);
+        setMasteryPassed(masteryPassedRef.current);
+      } catch (err) {
+        setStudioState('idle');
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to grade mastery check.');
+        return;
+      }
+    }
 
     if (
       speechMode === 'live_conversation' &&
@@ -831,7 +1070,7 @@ export function CoachingStudio({
       return;
     }
 
-    await runPatientTurn(clean);
+    await runPatientTurn(clean, undefined, curatedCtx ? false : undefined);
   }
 
   function handleTextSubmit(e: FormEvent) {
@@ -847,7 +1086,14 @@ export function CoachingStudio({
     setMessages([]);
     childTurnsCountRef.current = 0;
     sessionStarsRef.current = 0;
+    masteryPassedRef.current = 0;
+    masteryTotalRef.current = 0;
+    masteryScoreSumRef.current = 0;
+    masteryReceiptsRef.current = [];
+    activeCuratedQuestionRef.current = null;
     setSessionStars(0);
+    setMasteryPassed(0);
+    setMasteryTotal(0);
     setCuratedQuestionIdx(0);
     setSessionStarted(false);
     setSavedSummary(null);
@@ -857,6 +1103,11 @@ export function CoachingStudio({
     if (!activeCurriculumUnit || activeCurriculumUnit.assessmentQuestions.length === 0) return;
     const questions = activeCurriculumUnit.assessmentQuestions;
     const q = questions[curatedQuestionIdx % questions.length];
+    activeCuratedQuestionRef.current = {
+      unitId: activeCurriculumUnit.id,
+      questionId: q.id,
+    };
+    setErrorMsg(null);
     setCuratedQuestionIdx((prev) => prev + 1);
     setIsMasteryCheck(true);
     setSessionStarted(true);
@@ -891,54 +1142,59 @@ export function CoachingStudio({
 
     try {
       const idToken = await getAuthIdToken();
-      const sumRes = await fetch('/api/tutor/summarize', {
+      const levelBand = inferLevelBandFromChild(child);
+      const matchedUnit = findCurriculumUnit(selectedSubject, selectedTopic, levelBand);
+
+      const completeRes = await fetch('/api/tutor/sessions/complete', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          child,
+          childId: child.id,
           subject: selectedSubject,
           topic: selectedTopic,
+          unitId: matchedUnit?.id,
+          receiptTokens: masteryReceiptsRef.current,
           transcript: messages,
+          effortStars: Math.max(1, sessionStars),
         }),
       });
 
-      let highlightSummary = `${child.name} practiced ${selectedTopic} with Coach Sunny.`;
-      let nextStepTip = `Continue exploring ${selectedSubject} next session.`;
-      let starsAwarded = Math.max(1, sessionStars);
-
-      if (sumRes.ok) {
-        const data = (await sumRes.json()) as {
-          highlightSummary: string;
-          nextStepTip: string;
-          starsAwarded: number;
+      const completeData = (await completeRes.json().catch(() => ({}))) as {
+        error?: string;
+        highlightSummary?: string;
+        nextStepTip?: string;
+        starsAwarded?: number;
+        mastery?: {
+          masteryStatus: MasteryStatus;
+          masteryScore?: number;
+          assessmentPassedCount: number;
+          assessmentTotalCount: number;
+          curriculumUnitId?: string;
+          curriculumVersion: string;
+          curriculumSource: string;
+          masteryAttestation?: string;
         };
-        highlightSummary = data.highlightSummary || highlightSummary;
-        nextStepTip = data.nextStepTip || nextStepTip;
-        starsAwarded = Math.max(sessionStars, data.starsAwarded || 1);
+      };
+
+      if (!completeRes.ok || !completeData.mastery) {
+        throw new Error(
+          completeData.error || 'Could not verify session assessment results on server.'
+        );
       }
+
+      const highlightSummary =
+        completeData.highlightSummary || `${child.name} practiced ${selectedTopic} with Coach Sunny.`;
+      const nextStepTip =
+        completeData.nextStepTip || `Continue exploring ${selectedSubject} next session.`;
+      const starsAwarded = Math.max(sessionStars, completeData.starsAwarded || 1);
 
       const finalBadgeIds = evaluateAndGrantBadges({
         isFinishing: true,
         overrideStars: starsAwarded,
       });
-
-      const levelBand = inferLevelBandFromChild(child);
-      const matchedUnit = findCurriculumUnit(selectedSubject, selectedTopic, levelBand);
-      const totalChecks = masteryTotalRef.current;
-      const passedChecks = masteryPassedRef.current;
-      const avgScore =
-        totalChecks > 0 ? Math.round(masteryScoreSumRef.current / totalChecks) : undefined;
-      const computedMasteryStatus: MasteryStatus =
-        totalChecks === 0
-          ? 'not_assessed'
-          : (avgScore ?? 0) >= (matchedUnit?.masteryPassThreshold ?? 80) && passedChecks >= 1
-            ? (avgScore ?? 0) >= 90 && passedChecks >= 2
-              ? 'mastered'
-              : 'proficient'
-            : 'developing';
 
       const saved = await onSaveSession({
         child,
@@ -949,14 +1205,19 @@ export function CoachingStudio({
         turnsCount: messages.length,
         starsAwarded,
         effortStars: sessionStars,
-        curriculumUnitId: matchedUnit?.id,
-        curriculumVersion: CURRICULUM_CATALOG_VERSION,
-        curriculumSource: CURRICULUM_SOURCE,
+        curriculumUnitId: completeData.mastery.curriculumUnitId ?? matchedUnit?.id,
+        curriculumVersion: completeData.mastery.curriculumVersion ?? CURRICULUM_CATALOG_VERSION,
+        curriculumSource: completeData.mastery.curriculumSource ?? CURRICULUM_SOURCE,
         levelBand,
-        masteryStatus: computedMasteryStatus,
-        ...(typeof avgScore === 'number' ? { masteryScore: avgScore } : {}),
-        assessmentPassedCount: passedChecks,
-        assessmentTotalCount: totalChecks,
+        masteryStatus: completeData.mastery.masteryStatus,
+        ...(typeof completeData.mastery.masteryScore === 'number'
+          ? { masteryScore: completeData.mastery.masteryScore }
+          : {}),
+        assessmentPassedCount: completeData.mastery.assessmentPassedCount,
+        assessmentTotalCount: completeData.mastery.assessmentTotalCount,
+        ...(completeData.mastery.masteryAttestation
+          ? { masteryAttestation: completeData.mastery.masteryAttestation }
+          : {}),
         highlightSummary,
         nextStepTip,
         earnedBadges: finalBadgeIds,
@@ -980,6 +1241,17 @@ export function CoachingStudio({
     bandCatalogUnits.filter((u) => u.subject === selectedSubject).map((u) => u.topic);
   const resolvedTopics =
     currentSubjectTopics.length > 0 ? currentSubjectTopics : suggestions[0].topics;
+  const lessonMedia = resolveLessonMedia(selectedSubject, selectedTopic, coachingLanguage);
+  const hasVideoLesson = Boolean(lessonMedia.videoScenes && lessonMedia.videoScenes.length > 0);
+
+  function speakQuickPrompt(spokenText: string) {
+    if (!spokenText.trim()) return;
+    if (
+      !speakWithBrowserFallback(spokenText, coachingLanguageRef.current, child.readingSpeed)
+    ) {
+      void speakTextWithCoachVoice(spokenText);
+    }
+  }
 
   const stateBadge =
     studioState === 'listening'
@@ -1189,23 +1461,33 @@ export function CoachingStudio({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-slate-500 mr-1">Lesson focus:</span>
-            {resolvedTopics.map((topic) => (
-              <button
-                key={topic}
-                type="button"
-                onClick={() => {
-                  setSelectedTopic(topic);
-                  setSavedSummary(null);
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedTopic === topic
-                    ? 'border-sky-600 bg-sky-50 text-sky-900 font-semibold'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                }`}
-              >
-                {topic}
-              </button>
-            ))}
+            {resolvedTopics.map((topic) => {
+              const isVideoTopic = topicHasVideoLesson(
+                selectedSubject,
+                topic,
+                coachingLanguage
+              );
+              return (
+                <button
+                  key={topic}
+                  type="button"
+                  onClick={() => {
+                    setSelectedTopic(topic);
+                    setSavedSummary(null);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                    selectedTopic === topic
+                      ? 'border-sky-600 bg-sky-50 text-sky-900 font-semibold'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  {isVideoTopic && (
+                    <Film className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{topic}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div
@@ -1353,22 +1635,163 @@ export function CoachingStudio({
               </div>
             </div>
 
-            <div
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold ${stateBadge.color}`}
-            >
-              {stateBadge.icon}
-              <span>{stateBadge.label}</span>
+            <div className="flex flex-wrap items-center gap-3">
+              {hasVideoLesson && (
+                <div
+                  role="group"
+                  aria-label="Lesson media format"
+                  className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setStageViewMode('picture')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                      stageViewMode === 'picture'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Picture Story</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStageViewMode('video')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                      stageViewMode === 'video'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Video Lesson</span>
+                  </button>
+                </div>
+              )}
+
+              <div
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold ${stateBadge.color}`}
+              >
+                {stateBadge.icon}
+                <span>{stateBadge.label}</span>
+              </div>
             </div>
           </div>
 
-          {/* Interactive Lesson Stage Card */}
+          {/* Bold Picture-Book Illustration & Write-Up OR Video Lesson */}
+          {stageViewMode === 'video' && hasVideoLesson && lessonMedia.videoScenes ? (
+            <LessonVideoPlayer
+              title={lessonMedia.videoTitle || selectedTopic}
+              scenes={lessonMedia.videoScenes}
+              coachingLanguage={coachingLanguage}
+              readingSpeed={child.readingSpeed}
+              childName={child.name}
+              sessionStarted={sessionStarted}
+              onStartCoachPractice={handleStartLesson}
+            />
+          ) : (
+            <div className="space-y-5">
+              <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100">
+                {lessonImageFailed ? (
+                  <div className="w-full h-full bg-gradient-to-br from-sky-100 via-amber-50 to-emerald-100 flex flex-col items-center justify-center p-6 text-center">
+                    <BookOpen className="w-10 h-10 text-sky-700 mb-2" aria-hidden="true" />
+                    <div className="font-display text-2xl font-bold text-slate-900">
+                      {lessonMedia.headline}
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={lessonMedia.imageUrl}
+                    alt={lessonMedia.imageAlt}
+                    referrerPolicy="no-referrer"
+                    onError={() => setLessonImageFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs font-medium text-slate-500">
+                    Picture Lesson <span aria-hidden="true">·</span> {selectedSubject}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      speakQuickPrompt(`${lessonMedia.headline}. ${lessonMedia.writeUp}`)
+                    }
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                    <span>Hear Write-Up</span>
+                  </button>
+                </div>
+
+                <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 text-balance leading-tight">
+                  {lessonMedia.headline}
+                </h3>
+
+                <p className="text-base sm:text-lg text-slate-700 leading-relaxed">
+                  {lessonMedia.writeUp}
+                </p>
+
+                {/* Tap-to-Hear Visual Word & Sound Cues for Pre-Readers */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  {lessonMedia.pictureCues.map((cue) => (
+                    <button
+                      key={cue.word}
+                      type="button"
+                      onClick={() => speakQuickPrompt(cue.spokenText)}
+                      className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#FAFBFD] hover:bg-sky-50/70 border border-slate-200 hover:border-sky-300 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: cue.accentColor }}
+                          className="w-9 h-9 rounded-xl text-white font-display font-bold text-sm flex items-center justify-center shrink-0"
+                        >
+                          {cue.symbol}
+                        </span>
+                        <span className="font-display font-bold text-slate-900 text-sm truncate">
+                          {cue.word}
+                        </span>
+                      </div>
+                      <Volume2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Interactive Lesson Question & Tappable Answer Cards */}
           <div
             aria-live="polite"
-            className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6"
+            className="pt-6 border-t border-slate-100 space-y-5"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span className="font-semibold text-sky-700">{stageCard.stepLabel}</span>
-              <span className="font-medium text-slate-600">{stageCard.title}</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+              <div>
+                <span className="font-semibold text-sky-700">{stageCard.stepLabel}</span>
+                <span aria-hidden="true"> · </span>
+                <span className="font-medium text-slate-600">{stageCard.title}</span>
+              </div>
+
+              {(sessionStarted || stageCard.choices.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const choicesScript =
+                      stageCard.choices.length > 0
+                        ? ` Your choices are: ${stageCard.choices.join(', or ')}.`
+                        : '';
+                    speakQuickPrompt(`${stageCard.promptDisplay}${choicesScript}`);
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                  <span>Read Question Aloud</span>
+                </button>
+              )}
             </div>
 
             <div
@@ -1383,40 +1806,69 @@ export function CoachingStudio({
               <p className="text-sm text-slate-600 leading-relaxed">{stageCard.visualHint}</p>
             )}
 
-            {/* Tappable Visual Answer Cards */}
+            {/* Tappable Visual Answer Cards with Individual Read-Aloud */}
             {stageCard.choices && stageCard.choices.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 {stageCard.choices.map((choice) => (
-                  <button
+                  <div
                     key={choice}
-                    type="button"
-                    disabled={studioState === 'thinking'}
-                    onClick={() => void handleStudentTextOrChoice(choice)}
-                    className={`text-left px-5 py-4 bg-white border border-slate-200 rounded-xl font-medium text-slate-900 hover:border-sky-500 hover:bg-sky-50/40 transition-colors cursor-pointer ${
-                      isHighVisual ? 'min-h-[60px] text-base' : 'min-h-[48px] text-sm'
-                    }`}
+                    className="flex items-stretch rounded-2xl border border-slate-200 bg-[#FAFBFD] hover:border-sky-400 transition-colors overflow-hidden"
                   >
-                    {choice}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={studioState === 'thinking'}
+                      onClick={() => void handleStudentTextOrChoice(choice)}
+                      className={`flex-1 text-left px-5 py-3.5 font-semibold text-slate-900 hover:bg-sky-50/50 transition-colors cursor-pointer ${
+                        isHighVisual ? 'min-h-[60px] text-lg' : 'min-h-[52px] text-base'
+                      }`}
+                    >
+                      {choice}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Hear choice ${choice}`}
+                      onClick={() => speakQuickPrompt(choice)}
+                      className="min-w-[48px] px-3 border-l border-slate-200 bg-white hover:bg-sky-50 text-sky-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    >
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
           </div>
 
           {/* Primary Voice Controls */}
+          {errorMsg && (
+            <div
+              role="status"
+              className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-2.5 text-xs font-medium"
+            >
+              {errorMsg}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {!sessionStarted ? (
               <button
                 type="button"
                 disabled={studioState === 'thinking'}
                 onClick={handleStartLesson}
-                className="min-h-[54px] px-6 py-3 bg-sky-600 hover:bg-sky-700 text-white text-base font-semibold rounded-2xl inline-flex items-center gap-2.5 transition-colors cursor-pointer"
+                className="min-h-[54px] px-6 py-3 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 disabled:cursor-wait text-white text-base font-semibold rounded-2xl inline-flex items-center gap-2.5 transition-colors cursor-pointer"
               >
-                <Play className="w-5 h-5" aria-hidden="true" />
+                {studioState === 'thinking' ? (
+                  <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="w-5 h-5" aria-hidden="true" />
+                )}
                 <span>
-                  {speechMode === 'live_conversation'
-                    ? `Start Live Voice with ${child.name}`
-                    : `Start Lesson for ${child.name}`}
+                  {studioState === 'thinking'
+                    ? speechMode === 'live_conversation'
+                      ? `Connecting Live Voice for ${child.name}...`
+                      : `Starting Lesson for ${child.name}...`
+                    : speechMode === 'live_conversation'
+                      ? `Start Live Voice with ${child.name}`
+                      : `Start Lesson for ${child.name}`}
                 </span>
               </button>
             ) : speechMode === 'patient_turn' ? (
@@ -1528,6 +1980,7 @@ export function CoachingStudio({
           </div>
 
           <div
+            ref={transcriptContainerRef}
             aria-live="polite"
             className="flex-1 overflow-y-auto py-4 space-y-4 pr-1"
           >
@@ -1604,7 +2057,6 @@ export function CoachingStudio({
                 )}
               </>
             )}
-            <div ref={transcriptEndRef} />
           </div>
 
           {/* Calm text / keyboard backup */}

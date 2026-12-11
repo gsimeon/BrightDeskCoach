@@ -1,8 +1,15 @@
 import fs from 'fs';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+
+import type { ChildProfile } from '../src/types';
+import {
+  ConsentRecordSummary,
+  verifyParentConsent,
+} from './services/consentService';
+import { verifyLearnerOwnershipAndLoadProfile } from './services/learnerAccessService';
 
 export interface AuthenticatedParent {
   uid: string;
@@ -29,18 +36,22 @@ export interface FamilyAccessResult {
   allowed: boolean;
   statusCode?: 400 | 403 | 404 | 503;
   reason?: string;
+  child?: ChildProfile;
+  consent?: ConsentRecordSummary;
 }
 
 export type FamilyAccessVerifier = (
   params: FamilyAccessCheckParams
 ) => Promise<FamilyAccessResult>;
 
-const SAFE_FIRESTORE_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const SAFE_CONFIG_ID = /^[a-zA-Z0-9_().-]{1,128}$/;
+
+let warnedProjectMismatch = false;
 
 export function loadFirebaseConfig(): ServerFirebaseConfig {
   const envProjectId = (process.env.FIREBASE_PROJECT_ID ?? '').trim();
   const envDatabaseId = (process.env.FIREBASE_DATABASE_ID ?? '').trim();
+  const viteProjectId = (process.env.VITE_FIREBASE_PROJECT_ID ?? '').trim();
 
   let fileProjectId = '';
   let fileDatabaseId = '';
@@ -54,12 +65,30 @@ export function loadFirebaseConfig(): ServerFirebaseConfig {
     fileDatabaseId = (parsed.firestoreDatabaseId ?? '').trim();
   }
 
-  const projectId = envProjectId || fileProjectId;
+  const hasValidFileProject =
+    Boolean(fileProjectId) &&
+    fileProjectId !== 'remixed-project-id' &&
+    SAFE_CONFIG_ID.test(fileProjectId);
+
+  const allowEnvProjectOverride =
+    Boolean(envProjectId) &&
+    (!hasValidFileProject || envProjectId === fileProjectId || viteProjectId === envProjectId);
+
+  if (envProjectId && !allowEnvProjectOverride && !warnedProjectMismatch) {
+    warnedProjectMismatch = true;
+    console.warn(
+      `Ignoring FIREBASE_PROJECT_ID="${envProjectId}" because frontend uses "${fileProjectId}" (set matching VITE_FIREBASE_PROJECT_ID or update firebase-applet-config.json to switch projects).`
+    );
+  }
+
+  const projectId = allowEnvProjectOverride ? envProjectId : fileProjectId;
   if (!projectId || projectId === 'remixed-project-id' || !SAFE_CONFIG_ID.test(projectId)) {
     throw new Error('Firebase project is not provisioned yet.');
   }
 
-  const databaseId = envDatabaseId || fileDatabaseId || '(default)';
+  const databaseId = allowEnvProjectOverride
+    ? envDatabaseId || (envProjectId === fileProjectId ? fileDatabaseId : '') || '(default)'
+    : fileDatabaseId || envDatabaseId || '(default)';
   if (!SAFE_CONFIG_ID.test(databaseId)) {
     throw new Error('Invalid Firestore database identifier configuration.');
   }
@@ -69,7 +98,9 @@ export function loadFirebaseConfig(): ServerFirebaseConfig {
 
 function getFirebaseAdminAuth() {
   const { projectId } = loadFirebaseConfig();
-  const app = getApps().length ? getApp() : initializeApp({ projectId });
+  const appName = `brightdesk-auth-${projectId}`;
+  const existing = getApps().find((a) => a.name === appName);
+  const app = existing ?? initializeApp({ projectId }, appName);
   return getAuth(app);
 }
 
@@ -97,16 +128,6 @@ export async function verifyFirebaseIdToken(
   };
 }
 
-interface FirestoreRestDocResponse {
-  fields?: Record<
-    string,
-    {
-      booleanValue?: boolean;
-      stringValue?: string;
-    }
-  >;
-}
-
 export async function verifyFamilyAndChildAccess(
   params: FamilyAccessCheckParams,
   options?: {
@@ -115,31 +136,6 @@ export async function verifyFamilyAndChildAccess(
   }
 ): Promise<FamilyAccessResult> {
   const { uid, idToken, childId } = params;
-
-  if (!SAFE_FIRESTORE_ID.test(uid)) {
-    return {
-      allowed: false,
-      statusCode: 403,
-      reason: 'Invalid family account identifier.',
-    };
-  }
-
-  if (childId !== undefined && !SAFE_FIRESTORE_ID.test(childId)) {
-    return {
-      allowed: false,
-      statusCode: 400,
-      reason: 'Invalid learner profile identifier.',
-    };
-  }
-
-  const token = (idToken ?? '').trim();
-  if (!token) {
-    return {
-      allowed: false,
-      statusCode: 403,
-      reason: 'Missing parent authorization token for family access check.',
-    };
-  }
 
   let config: ServerFirebaseConfig;
   try {
@@ -152,109 +148,53 @@ export async function verifyFamilyAndChildAccess(
     };
   }
 
-  const fetchFn = options?.fetchImpl ?? fetch;
-  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    config.projectId
-  )}/databases/${encodeURIComponent(config.databaseId)}/documents`;
-
-  const headers = {
-    Authorization: `Bearer ${token}`,
-  };
-
-  const familyUrl = `${baseUrl}/families/${encodeURIComponent(uid)}`;
-  const childUrl = childId
-    ? `${familyUrl}/children/${encodeURIComponent(childId)}`
-    : null;
-
-  try {
-    const [familyRes, childRes] = await Promise.all([
-      fetchFn(familyUrl, { headers, signal: AbortSignal.timeout(5000) }),
-      childUrl
-        ? fetchFn(childUrl, { headers, signal: AbortSignal.timeout(5000) })
-        : Promise.resolve(null),
-    ]);
-
-    if (familyRes.status === 404) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        reason: 'Family profile has not been initialized yet.',
-      };
-    }
-    if (familyRes.status === 401 || familyRes.status === 403) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        reason: 'Parent family authorization failed.',
-      };
-    }
-    if (!familyRes.ok) {
-      return {
-        allowed: false,
-        statusCode: 503,
-        reason: 'Unable to verify parental consent with Firestore right now.',
-      };
-    }
-
-    const familyDoc = (await familyRes.json()) as FirestoreRestDocResponse;
-    const familyOwner = familyDoc.fields?.ownerId?.stringValue;
-    if (familyOwner && familyOwner !== uid) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        reason: 'Family account ownership mismatch.',
-      };
-    }
-    if (familyDoc.fields?.consentAccepted?.booleanValue !== true) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        reason: 'Parental AI consent must be accepted before coaching can begin.',
-      };
-    }
-
-    if (childRes) {
-      if (childRes.status === 404) {
-        return {
-          allowed: false,
-          statusCode: 404,
-          reason: 'Learner profile not found in your family account.',
-        };
-      }
-      if (childRes.status === 401 || childRes.status === 403) {
-        return {
-          allowed: false,
-          statusCode: 403,
-          reason: 'Learner profile is not accessible to this family account.',
-        };
-      }
-      if (!childRes.ok) {
-        return {
-          allowed: false,
-          statusCode: 503,
-          reason: 'Unable to verify learner profile right now.',
-        };
-      }
-
-      const childDoc = (await childRes.json()) as FirestoreRestDocResponse;
-      if (childDoc.fields?.ownerId?.stringValue !== uid) {
-        return {
-          allowed: false,
-          statusCode: 403,
-          reason: 'Learner profile does not belong to this parent account.',
-        };
-      }
-    }
-
-    return { allowed: true };
-  } catch (err) {
-    console.error('Family access verification error:', err);
+  if (childId !== undefined && !/^[a-zA-Z0-9_-]{1,128}$/.test(childId)) {
     return {
       allowed: false,
-      statusCode: 503,
-      reason: 'Unable to verify parental consent and learner ownership right now.',
+      statusCode: 400,
+      reason: 'Invalid learner profile identifier.',
     };
   }
+
+  const [consentResult, learnerResult] = await Promise.all([
+    verifyParentConsent({
+      uid,
+      idToken,
+      config,
+      fetchImpl: options?.fetchImpl,
+    }),
+    childId !== undefined
+      ? verifyLearnerOwnershipAndLoadProfile({
+          uid,
+          idToken,
+          childId,
+          config,
+          fetchImpl: options?.fetchImpl,
+        })
+      : Promise.resolve(null),
+  ]);
+
+  if (!consentResult.allowed) {
+    return {
+      allowed: false,
+      statusCode: consentResult.statusCode ?? 403,
+      reason: consentResult.reason,
+    };
+  }
+
+  if (learnerResult && !learnerResult.allowed) {
+    return {
+      allowed: false,
+      statusCode: learnerResult.statusCode ?? 403,
+      reason: learnerResult.reason,
+    };
+  }
+
+  return {
+    allowed: true,
+    consent: consentResult.consent,
+    ...(learnerResult?.child ? { child: learnerResult.child } : {}),
+  };
 }
 
 export async function requireAuthenticatedParent(

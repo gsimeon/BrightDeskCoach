@@ -51,25 +51,42 @@ export async function deleteChildSessionsPaginated<TRef>(options: {
   const pageSize = Math.max(1, Math.min(400, options.pageSize ?? 200));
   const batchLimit = Math.max(1, Math.min(450, options.batchLimit ?? 400));
 
-  const allDocs = await collectFamilyDocsPaginated({
-    fetchPage: options.fetchPage,
-    pageSize,
-    maxPages: options.maxPages ?? 100,
-  });
-
-  const matchingRefs = allDocs
-    .filter((d) => (d.data() as { childId?: unknown }).childId === options.childId)
-    .map((d) => d.ref);
+  const collectMatchingRefs = async () => {
+    const allDocs = await collectFamilyDocsPaginated({
+      fetchPage: options.fetchPage,
+      pageSize,
+      maxPages: options.maxPages ?? 100,
+    });
+    return allDocs
+      .filter((d) => (d.data() as { childId?: unknown }).childId === options.childId)
+      .map((d) => d.ref);
+  };
 
   let totalDeleted = 0;
-  for (let i = 0; i < matchingRefs.length; i += batchLimit) {
-    const slice = matchingRefs.slice(i, i + batchLimit);
-    const batch = options.createBatch();
-    for (const ref of slice) {
-      batch.delete(ref);
+  const maxPasses = 2;
+
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const matchingRefs = await collectMatchingRefs();
+    if (matchingRefs.length === 0) {
+      return totalDeleted;
     }
-    await batch.commit();
-    totalDeleted += slice.length;
+
+    for (let i = 0; i < matchingRefs.length; i += batchLimit) {
+      const slice = matchingRefs.slice(i, i + batchLimit);
+      const batch = options.createBatch();
+      for (const ref of slice) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+      totalDeleted += slice.length;
+    }
+  }
+
+  const remaining = await collectMatchingRefs();
+  if (remaining.length > 0) {
+    throw new Error(
+      `Incomplete deletion verification: ${remaining.length} learner session(s) could not be removed. Please retry.`
+    );
   }
 
   return totalDeleted;

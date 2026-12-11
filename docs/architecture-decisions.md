@@ -49,7 +49,9 @@ All `/api/tutor/*` routes and `/ws/live` require a verified parent Firebase ID t
 | `/api/tutor/respond-stream` | `POST` | Authenticated SSE turn stream (`transcript`, `replyDelta`, `audio`, `turn`, `done`) |
 | `/api/tutor/speak-stream` | `POST` | Authenticated SSE phrase-level TTS PCM audio stream |
 | `/api/tutor/transcribe` | `POST` | Authenticated audio transcription with MIME/size validation |
-| `/api/tutor/turn` | `POST` | Authenticated structured JSON tutoring turn + `masteryCheck` |
+| `/api/tutor/turn` | `POST` | Authenticated structured JSON tutoring turn + signed `masteryCheck` receipt |
+| `/api/tutor/assess` | `POST` | Server-side curated question grading returning signed `receiptToken` |
+| `/api/tutor/sessions/complete` | `POST` | Verifies session receipts, computes mastery, signs `masteryAttestation`, and summarizes |
 | `/api/tutor/speak` | `POST` | Authenticated WAV TTS synthesis |
 | `/api/tutor/summarize` | `POST` | Authenticated session summary generation |
-| `/ws/live` | `WS` | Authenticated bidirectional Live Voice session (`4401` unauth, `4429` quota/slots) |
+| `/ws/live` | `WS` | Authenticated bidirectional Live Voice session (`4401` unauth, `4403`/`4404` consent/learner, `4429` quota/slots) |

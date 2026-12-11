@@ -50,6 +50,10 @@ service cloud.firestore {
           'seededStarterProfiles',
           'consentAccepted',
           'consentAcceptedAt',
+          'consentStatus',
+          'consentVersion',
+          'consentPurpose',
+          'consentWithdrawnAt',
           'parentPinHash',
           'createdAt',
           'updatedAt'
@@ -66,6 +70,14 @@ service cloud.firestore {
         && data.seededStarterProfiles is bool
         && (!('consentAccepted' in data) || data.consentAccepted is bool)
         && (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is string && data.consentAcceptedAt.size() <= 40))
+        && (!('consentStatus' in data) || data.consentStatus in ['accepted', 'withdrawn'])
+        && (!('consentVersion' in data) || (data.consentVersion is string && data.consentVersion.size() >= 1 && data.consentVersion.size() <= 32))
+        && (!('consentPurpose' in data) || (data.consentPurpose is string && data.consentPurpose.size() >= 1 && data.consentPurpose.size() <= 80))
+        && (!('consentWithdrawnAt' in data) || (data.consentWithdrawnAt is string && data.consentWithdrawnAt.size() <= 40))
+        && (!('consentStatus' in data) || (
+          (data.consentStatus == 'accepted' && data.consentAccepted == true)
+          || (data.consentStatus == 'withdrawn' && data.consentAccepted == false)
+        ))
         && (!('parentPinHash' in data) || (data.parentPinHash is string && data.parentPinHash.size() <= 160))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -179,6 +191,7 @@ service cloud.firestore {
           'masteryScore',
           'assessmentPassedCount',
           'assessmentTotalCount',
+          'masteryAttestation',
           'highlightSummary',
           'nextStepTip',
           'createdAt'
@@ -202,6 +215,22 @@ service cloud.firestore {
         && (!('masteryScore' in data) || (data.masteryScore is int && data.masteryScore >= 0 && data.masteryScore <= 100))
         && (!('assessmentPassedCount' in data) || (data.assessmentPassedCount is int && data.assessmentPassedCount >= 0 && data.assessmentPassedCount <= 100))
         && (!('assessmentTotalCount' in data) || (data.assessmentTotalCount is int && data.assessmentTotalCount >= 0 && data.assessmentTotalCount <= 100))
+        && (!('masteryAttestation' in data) || (data.masteryAttestation is string && data.masteryAttestation.size() >= 16 && data.masteryAttestation.size() <= 160))
+        && (
+          !('masteryStatus' in data)
+          || data.masteryStatus == 'not_assessed'
+          || (
+            'assessmentTotalCount' in data && data.assessmentTotalCount >= 1
+            && 'assessmentPassedCount' in data && data.assessmentPassedCount <= data.assessmentTotalCount
+            && 'masteryScore' in data
+            && 'masteryAttestation' in data
+            && (
+              data.masteryStatus == 'developing'
+              || (data.masteryStatus == 'proficient' && data.masteryScore >= 70 && data.assessmentPassedCount >= 1)
+              || (data.masteryStatus == 'mastered' && data.masteryScore >= 90 && data.assessmentPassedCount >= 2 && 'curriculumUnitId' in data && 'curriculumVersion' in data)
+            )
+          )
+        )
         && data.highlightSummary is string && data.highlightSummary.size() >= 1 && data.highlightSummary.size() <= 600
         && data.nextStepTip is string && data.nextStepTip.size() >= 1 && data.nextStepTip.size() <= 300
         && data.createdAt is timestamp;
@@ -225,7 +254,15 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['seededStarterProfiles', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['consentAccepted', 'consentAcceptedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'consentAccepted',
+            'consentAcceptedAt',
+            'consentStatus',
+            'consentVersion',
+            'consentPurpose',
+            'consentWithdrawnAt',
+            'updatedAt'
+          ])
           || incoming().diff(existing()).affectedKeys().hasOnly(['parentPinHash', 'updatedAt'])
         );
       allow delete: if false;

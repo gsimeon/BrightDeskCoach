@@ -58,11 +58,17 @@ export class PcmStreamPlayer {
 
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
-      this.ctx = new AudioContext({ sampleRate: 24000 });
+      try {
+        this.ctx = new AudioContext({ sampleRate: 24000 });
+      } catch {
+        this.ctx = new AudioContext();
+      }
       this.nextStartTime = this.ctx.currentTime;
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {
+        // ignore autoplay resume restrictions until next user gesture
+      });
     }
     return this.ctx;
   }

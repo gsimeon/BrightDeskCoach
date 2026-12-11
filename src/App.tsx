@@ -32,6 +32,7 @@ import {
   testFirestoreConnection,
   updateChildTuning,
   updateFamilyCurriculumMode,
+  withdrawFamilyParentalConsent,
 } from './lib/firebase';
 import {
   ChildProfile,
@@ -56,6 +57,10 @@ function StudioApp() {
   const [sessions, setSessions] = useState<CoachingSession[]>([]);
   const [activeChildId, setActiveChildId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('launcher');
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeView, activeChildId]);
 
   useEffect(() => {
     void testFirestoreConnection();
@@ -143,11 +148,26 @@ function StudioApp() {
 
   async function handleAcceptConsent() {
     if (!user || !family) return;
-    const acceptedAt = await saveFamilyParentalConsent(user.uid);
+    const { acceptedAt, version, purpose } = await saveFamilyParentalConsent(user.uid);
     setFamily({
       ...family,
       consentAccepted: true,
       consentAcceptedAt: acceptedAt,
+      consentStatus: 'accepted',
+      consentVersion: version,
+      consentPurpose: purpose,
+      consentWithdrawnAt: '',
+    });
+  }
+
+  async function handleWithdrawConsent() {
+    if (!user || !family) return;
+    const withdrawnAt = await withdrawFamilyParentalConsent(user.uid);
+    setFamily({
+      ...family,
+      consentAccepted: false,
+      consentStatus: 'withdrawn',
+      consentWithdrawnAt: withdrawnAt,
     });
   }
 
@@ -229,6 +249,7 @@ function StudioApp() {
     masteryScore?: number;
     assessmentPassedCount?: number;
     assessmentTotalCount?: number;
+    masteryAttestation?: string;
     highlightSummary: string;
     nextStepTip: string;
     earnedBadges?: string[];
@@ -319,6 +340,7 @@ function StudioApp() {
           onSaveFamilyPrefs={handleSaveFamilyPrefs}
           onSaveChildTuning={handleSaveChildTuning}
           onAcceptConsent={handleAcceptConsent}
+          onWithdrawConsent={handleWithdrawConsent}
           onSaveParentPinHash={handleSaveParentPinHash}
           onClearChildHistory={handleClearChildHistory}
           onDeleteChildProfile={handleDeleteChildProfile}

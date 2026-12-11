@@ -365,3 +365,92 @@ test('WebSocket /ws/live rejects unconsented families (4403) and missing childre
     await ctx.shutdown();
   }
 });
+
+test('WebSocket /ws/live accepts childId-only init and uses authoritative Firestore learner profile', async () => {
+  resetUsageBucketsForTest();
+  let capturedOwnerId = '';
+  let capturedChildName = '';
+
+  const ctx = await startWsServer({
+    providers: createMockWsProviders((ownerId, childName) => {
+      capturedOwnerId = ownerId;
+      capturedChildName = childName;
+    }),
+    verifyToken: async () => ({
+      uid: 'ws-auth-parent',
+      email: 'parent@example.com',
+      idToken: 'valid-tok',
+    }),
+    verifyFamilyAccess: async ({ childId }) => {
+      assert.equal(childId, 'learner-db-id');
+      return {
+        allowed: true,
+        child: {
+          id: 'learner-db-id',
+          ownerId: 'ws-auth-parent',
+          name: 'Firestore Learner',
+          age: 10,
+          primaryLevel: 'Primary 5',
+          gradeLevel: 'Grade 5',
+          learningTrack: 'Core Growth',
+          speechMode: 'patient_turn',
+          pauseToleranceMs: 3000,
+          readingSpeed: 'steady',
+          visualSupportLevel: 'balanced',
+          avatarKey: 'paracleta',
+          favoriteSubjects: ['Mathematics'],
+          parentGuidanceNote: '',
+          lastTopicSummary: '',
+          starsEarned: 0,
+          sessionsCompleted: 0,
+          sortOrder: 0,
+        },
+      } as unknown as {
+        allowed: boolean;
+        statusCode?: 400 | 403 | 404 | 503;
+        reason?: string;
+      };
+    },
+  });
+
+  try {
+    const ws = new WebSocket(ctx.wsUrl);
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for ready')), 3000);
+      ws.on('message', (raw) => {
+        const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (parsed.type === 'ready') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        idToken: 'valid-tok',
+        childId: 'learner-db-id',
+        child: {
+          id: 'learner-db-id',
+          ownerId: 'spoofed-parent',
+          name: 'Spoofed Name',
+        },
+        subject: 'Mathematics',
+        topic: 'Fractions',
+      })
+    );
+
+    await readyPromise;
+    assert.equal(capturedOwnerId, 'ws-auth-parent');
+    assert.equal(capturedChildName, 'Firestore Learner');
+
+    const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()));
+    ws.close();
+    await closed;
+  } finally {
+    await ctx.shutdown();
+  }
+});

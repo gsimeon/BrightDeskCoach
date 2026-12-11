@@ -254,13 +254,71 @@ export async function ensureFamilyAndStarterChildren(
     );
     const snap = await getDocs(q);
     existingChildren = snap.docs.map((d) => {
-      const raw = d.data() as Omit<ChildProfile, 'id'>;
+      const raw = d.data() as Partial<ChildProfile>;
+      const speechMode: SpeechMode =
+        raw.speechMode === 'live_conversation' ? 'live_conversation' : 'patient_turn';
+      const readingSpeed: ReadingSpeed =
+        raw.readingSpeed === 'gentle' ||
+        raw.readingSpeed === 'steady' ||
+        raw.readingSpeed === 'brisk'
+          ? raw.readingSpeed
+          : 'gentle';
+      const visualSupportLevel: VisualSupportLevel =
+        raw.visualSupportLevel === 'high_visual' ||
+        raw.visualSupportLevel === 'balanced' ||
+        raw.visualSupportLevel === 'study_desk'
+          ? raw.visualSupportLevel
+          : 'high_visual';
+
       return {
-        ...raw,
+        id: d.id,
+        ownerId: typeof raw.ownerId === 'string' ? raw.ownerId : uid,
+        name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : 'Learner',
+        age: typeof raw.age === 'number' && Number.isFinite(raw.age) ? raw.age : 7,
+        primaryLevel:
+          typeof raw.primaryLevel === 'string' && raw.primaryLevel.trim()
+            ? raw.primaryLevel
+            : 'Primary 1',
+        gradeLevel:
+          typeof raw.gradeLevel === 'string' && raw.gradeLevel.trim()
+            ? raw.gradeLevel
+            : 'Grade 1',
+        learningTrack:
+          typeof raw.learningTrack === 'string' && raw.learningTrack.trim()
+            ? raw.learningTrack
+            : 'Core Growth',
+        speechMode,
+        pauseToleranceMs:
+          typeof raw.pauseToleranceMs === 'number' && Number.isFinite(raw.pauseToleranceMs)
+            ? raw.pauseToleranceMs
+            : 4000,
+        readingSpeed,
+        visualSupportLevel,
+        avatarKey:
+          typeof raw.avatarKey === 'string' && raw.avatarKey.trim()
+            ? raw.avatarKey
+            : 'paracleta',
+        favoriteSubjects: Array.isArray(raw.favoriteSubjects)
+          ? raw.favoriteSubjects.map((s) => String(s)).filter(Boolean)
+          : ['Reading', 'Mathematics'],
+        parentGuidanceNote:
+          typeof raw.parentGuidanceNote === 'string' ? raw.parentGuidanceNote : '',
+        lastTopicSummary: typeof raw.lastTopicSummary === 'string' ? raw.lastTopicSummary : '',
+        starsEarned:
+          typeof raw.starsEarned === 'number' && Number.isFinite(raw.starsEarned)
+            ? raw.starsEarned
+            : 0,
+        sessionsCompleted:
+          typeof raw.sessionsCompleted === 'number' && Number.isFinite(raw.sessionsCompleted)
+            ? raw.sessionsCompleted
+            : 0,
         earnedBadges: Array.isArray(raw.earnedBadges)
           ? raw.earnedBadges.map((b) => String(b))
           : [],
-        id: d.id,
+        sortOrder:
+          typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder)
+            ? raw.sortOrder
+            : 0,
       };
     });
   } catch (error) {
@@ -493,6 +551,9 @@ export async function loadFamilySessions(uid: string): Promise<CoachingSession[]
         ...(typeof data.assessmentTotalCount === 'number'
           ? { assessmentTotalCount: data.assessmentTotalCount }
           : {}),
+        ...(typeof data.masteryAttestation === 'string'
+          ? { masteryAttestation: data.masteryAttestation }
+          : {}),
         highlightSummary: String(data.highlightSummary ?? ''),
         nextStepTip: String(data.nextStepTip ?? ''),
         createdAtIso,
@@ -522,16 +583,47 @@ export async function updateFamilyCurriculumMode(
   }
 }
 
-export async function saveFamilyParentalConsent(uid: string): Promise<string> {
+export const CURRENT_CONSENT_VERSION = '2026-12-v1';
+export const CONSENT_PURPOSE = 'ai_voice_and_tutoring';
+
+export async function saveFamilyParentalConsent(uid: string): Promise<{
+  acceptedAt: string;
+  version: string;
+  purpose: string;
+}> {
   const path = `families/${uid}`;
   const acceptedAt = new Date().toISOString();
   try {
     await updateDoc(doc(db, 'families', uid), {
       consentAccepted: true,
       consentAcceptedAt: acceptedAt,
+      consentStatus: 'accepted',
+      consentVersion: CURRENT_CONSENT_VERSION,
+      consentPurpose: CONSENT_PURPOSE,
+      consentWithdrawnAt: '',
       updatedAt: serverTimestamp(),
     });
-    return acceptedAt;
+    return {
+      acceptedAt,
+      version: CURRENT_CONSENT_VERSION,
+      purpose: CONSENT_PURPOSE,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function withdrawFamilyParentalConsent(uid: string): Promise<string> {
+  const path = `families/${uid}`;
+  const withdrawnAt = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'families', uid), {
+      consentAccepted: false,
+      consentStatus: 'withdrawn',
+      consentWithdrawnAt: withdrawnAt,
+      updatedAt: serverTimestamp(),
+    });
+    return withdrawnAt;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -708,6 +800,7 @@ export async function saveCompletedCoachingSession(params: {
   masteryScore?: number;
   assessmentPassedCount?: number;
   assessmentTotalCount?: number;
+  masteryAttestation?: string;
   highlightSummary: string;
   nextStepTip: string;
   earnedBadges?: string[];
@@ -730,6 +823,7 @@ export async function saveCompletedCoachingSession(params: {
     masteryScore,
     assessmentPassedCount,
     assessmentTotalCount,
+    masteryAttestation,
     highlightSummary,
     nextStepTip,
     earnedBadges,
@@ -785,6 +879,9 @@ export async function saveCompletedCoachingSession(params: {
   }
   if (typeof assessmentTotalCount === 'number') {
     sessionPayload.assessmentTotalCount = Math.min(100, Math.max(0, Math.round(assessmentTotalCount)));
+  }
+  if (masteryAttestation && masteryAttestation.trim().length >= 16) {
+    sessionPayload.masteryAttestation = clampStr(masteryAttestation, 160, '');
   }
 
   const childUpdatePayload: Record<string, unknown> = {
@@ -843,6 +940,9 @@ export async function saveCompletedCoachingSession(params: {
       : {}),
     ...(typeof sessionPayload.assessmentTotalCount === 'number'
       ? { assessmentTotalCount: sessionPayload.assessmentTotalCount }
+      : {}),
+    ...(typeof sessionPayload.masteryAttestation === 'string'
+      ? { masteryAttestation: sessionPayload.masteryAttestation }
       : {}),
     highlightSummary: safeSummary,
     nextStepTip: safeTip,

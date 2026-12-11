@@ -17,11 +17,69 @@ import { buildCoachSystemInstruction } from '../tutorPrompts';
 import { sanitizePlainText, MAX_TEXT_INPUT_LENGTH } from '../validation';
 import { TutorProviderBundle, TutorTurnRequestParams } from './types';
 
-const FAST_TUTOR_MODEL = 'gemini-3.1-flash-lite';
+const FAST_TUTOR_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_TUTOR_MODEL = 'gemini-4-hydrogen';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const LIVE_MODEL = 'gemini-4-live';
 const GEMINI_REQUEST_TIMEOUT_MS = 25_000;
+
+export function isTransientUnavailableError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (status === 503 || status === 502 || status === 504) return true;
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /\b503\b|UNAVAILABLE|high demand|overloaded|try again later/i.test(message);
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTextModelFallback<T>(
+  runner: (model: string, thinkingLevel: ThinkingLevel) => Promise<T>
+): Promise<T> {
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayMs: number }> = [
+    { model: FAST_TUTOR_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 0 },
+    { model: FAST_TUTOR_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 450 },
+    { model: FALLBACK_TUTOR_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 200 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await waitMs(attempt.delayMs);
+    }
+    try {
+      return await runner(attempt.model, attempt.thinkingLevel);
+    } catch (err) {
+      lastError = err;
+      if (!isTransientUnavailableError(err)) {
+        throw err;
+      }
+      console.warn(`Transient 503 on ${attempt.model}; trying fallback.`);
+    }
+  }
+  throw lastError;
+}
+
+let cachedClients: {
+  apiKey: string | undefined;
+  ai: GoogleGenAI;
+  betaAi: GoogleGenAI;
+} | null = null;
+
+function getGeminiClients() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!cachedClients || cachedClients.apiKey !== apiKey) {
+    const headers = { 'User-Agent': 'aistudio-build' };
+    cachedClients = {
+      apiKey,
+      ai: new GoogleGenAI({ apiKey, httpOptions: { headers } }),
+      betaAi: new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { headers } }),
+    };
+  }
+  return cachedClients;
+}
 
 function getSpeechStyle(readingSpeed?: ReadingSpeed): string {
   if (readingSpeed === 'gentle') {
@@ -121,22 +179,12 @@ function buildTurnPrompt(params: TutorTurnRequestParams): string {
 }
 
 export function createGeminiProviderBundle(): TutorProviderBundle {
-  const getClients = () => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    const headers = { 'User-Agent': 'aistudio-build' };
-    return {
-      ai: new GoogleGenAI({ apiKey, httpOptions: { headers } }),
-      ttsAi: new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { headers } }),
-      liveAi: new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { headers } }),
-    };
-  };
-
   return {
     isConfigured: () => Boolean(process.env.GEMINI_API_KEY),
 
     text: {
       async generateStructuredTurn(params) {
-        const { ai } = getClients();
+        const { ai } = getGeminiClients();
         const systemInstruction = buildCoachSystemInstruction({
           child: params.child,
           subject: params.subject,
@@ -147,19 +195,21 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
           isMasteryCheck: params.isMasteryCheck,
         });
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: FAST_TUTOR_MODEL,
-            contents: buildTurnPrompt(params),
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              responseMimeType: 'application/json',
-              responseSchema: tutorResponseSchema,
-            },
-          }),
-          GEMINI_REQUEST_TIMEOUT_MS,
-          'Coach response'
+        const response = await withTextModelFallback((model, thinkingLevel) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: buildTurnPrompt(params),
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel },
+                responseMimeType: 'application/json',
+                responseSchema: tutorResponseSchema,
+              },
+            }),
+            GEMINI_REQUEST_TIMEOUT_MS,
+            'Coach response'
+          )
         );
 
         return parseTutorTurnJson(response.text ?? '{}', {
@@ -171,7 +221,7 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
       },
 
       async *streamTurnText(params) {
-        const { ai } = getClients();
+        const { ai } = getGeminiClients();
         const baseInstruction = buildCoachSystemInstruction({
           child: params.child,
           subject: params.subject,
@@ -189,50 +239,78 @@ Output two XML-style blocks in this exact order and nothing else:
 <reply>Coach Sunny's warm spoken response (1 to 3 short sentences, under 45 words, plain spoken text with no markdown or asterisks).</reply>
 <card>{"feedbackTone":"celebrate|encourage|guide|explain","feedbackLabel":"Short 2-4 word label","earnedStar":true,"masteryCheck":{"assessed":${params.isMasteryCheck && Boolean(params.studentInput) ? 'true' : 'false'},"objectiveMet":false,"status":"${params.isMasteryCheck && Boolean(params.studentInput) ? 'developing' : 'not_assessed'}","score":0,"evidenceNote":"Brief objective evaluation note"},"lessonSummaryHint":"One short sentence summary","stageCard":{"title":"Short card title","promptDisplay":"Focal question or phrase","visualHint":"Helpful visual clue","choices":["Choice 1","Choice 2","Choice 3"],"stepLabel":"Step ${params.stepNumber}"}}</card>`;
 
-        const llmStream = await withTimeout(
-          ai.models.generateContentStream({
-            model: FAST_TUTOR_MODEL,
-            contents: buildTurnPrompt(params),
-            config: {
-              systemInstruction: streamingInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            },
-          }),
-          GEMINI_REQUEST_TIMEOUT_MS,
-          'Coach stream'
-        );
+        const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayMs: number }> = [
+          { model: FAST_TUTOR_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 0 },
+          { model: FAST_TUTOR_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 450 },
+          { model: FALLBACK_TUTOR_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 200 },
+        ];
 
-        for await (const chunk of llmStream) {
-          if (chunk.text) yield chunk.text;
+        let lastError: unknown;
+        for (const attempt of attempts) {
+          if (attempt.delayMs > 0) {
+            await waitMs(attempt.delayMs);
+          }
+          let yielded = false;
+          try {
+            const llmStream = await withTimeout(
+              ai.models.generateContentStream({
+                model: attempt.model,
+                contents: buildTurnPrompt(params),
+                config: {
+                  systemInstruction: streamingInstruction,
+                  thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+                },
+              }),
+              GEMINI_REQUEST_TIMEOUT_MS,
+              'Coach stream'
+            );
+
+            for await (const chunk of llmStream) {
+              if (chunk.text) {
+                yielded = true;
+                yield chunk.text;
+              }
+            }
+            return;
+          } catch (err) {
+            lastError = err;
+            if (yielded || !isTransientUnavailableError(err)) {
+              throw err;
+            }
+            console.warn(`Transient 503 on stream ${attempt.model}; trying fallback.`);
+          }
         }
+        throw lastError;
       },
 
       async summarizeSession({ child, subject, topic, transcript }) {
-        const { ai } = getClients();
+        const { ai } = getGeminiClients();
         const lines = transcript
           .map((m) => `${m.speaker === 'coach' ? 'Coach Sunny' : child.name}: ${m.text}`)
           .join('\n');
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: FAST_TUTOR_MODEL,
-            contents: `Summarize this coaching session for ${child.name} (${child.primaryLevel} / ${child.gradeLevel}) on "${topic}" (${subject}).\n\nTranscript:\n${lines || '(Brief introductory session)'}`,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  highlightSummary: { type: Type.STRING },
-                  nextStepTip: { type: Type.STRING },
-                  starsAwarded: { type: Type.INTEGER },
+        const response = await withTextModelFallback((model, thinkingLevel) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: `Summarize this coaching session for ${child.name} (${child.primaryLevel} / ${child.gradeLevel}) on "${topic}" (${subject}).\n\nTranscript:\n${lines || '(Brief introductory session)'}`,
+              config: {
+                thinkingConfig: { thinkingLevel },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    highlightSummary: { type: Type.STRING },
+                    nextStepTip: { type: Type.STRING },
+                    starsAwarded: { type: Type.INTEGER },
+                  },
+                  required: ['highlightSummary', 'nextStepTip', 'starsAwarded'],
                 },
-                required: ['highlightSummary', 'nextStepTip', 'starsAwarded'],
               },
-            },
-          }),
-          GEMINI_REQUEST_TIMEOUT_MS,
-          'Session summary'
+            }),
+            GEMINI_REQUEST_TIMEOUT_MS,
+            'Session summary'
+          )
         );
 
         return parseSessionSummaryResponse(response.text ?? '{}', {
@@ -252,27 +330,39 @@ Output two XML-style blocks in this exact order and nothing else:
         topic,
         coachingLanguage = 'english',
       }) {
-        const { ai } = getClients();
+        const { betaAi } = getGeminiClients();
         const contextNote =
           topic && subject
             ? ` The lesson is "${topic}" (${subject}, language: ${coachingLanguage}), so they may speak English, French, or Spanish words.`
             : '';
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: TRANSCRIBE_MODEL,
-            contents: {
-              parts: [
-                { inlineData: { mimeType, data: audioBase64 } },
-                {
-                  text: `Transcribe accurately what ${childName} says.${contextNote} Their speech may be slow, gentle, or include thoughtful pauses. Return only the spoken words cleanly without commentary.`,
-                },
-              ],
-            },
-          }),
-          GEMINI_REQUEST_TIMEOUT_MS,
-          'Speech transcription'
-        );
+        const runTranscribe = () =>
+          withTimeout(
+            betaAi.models.generateContent({
+              model: TRANSCRIBE_MODEL,
+              contents: {
+                parts: [
+                  { inlineData: { mimeType, data: audioBase64 } },
+                  {
+                    text: `Transcribe accurately what ${childName} says.${contextNote} Their speech may be slow, gentle, or include thoughtful pauses. Return only the spoken words cleanly without commentary.`,
+                  },
+                ],
+              },
+            }),
+            GEMINI_REQUEST_TIMEOUT_MS,
+            'Speech transcription'
+          );
+
+        let response;
+        try {
+          response = await runTranscribe();
+        } catch (err) {
+          if (!isTransientUnavailableError(err)) {
+            throw err;
+          }
+          await waitMs(500);
+          response = await runTranscribe();
+        }
 
         return sanitizePlainText(response.text ?? '', MAX_TEXT_INPUT_LENGTH);
       },
@@ -280,7 +370,7 @@ Output two XML-style blocks in this exact order and nothing else:
 
     speech: {
       async *streamSpeechPcm({ text, readingSpeed }) {
-        const { ttsAi } = getClients();
+        const { betaAi: ttsAi } = getGeminiClients();
         const audioStream = await withTimeout(
           ttsAi.models.generateContentStream({
             model: TTS_MODEL,
@@ -315,7 +405,7 @@ Output two XML-style blocks in this exact order and nothing else:
       },
 
       async synthesizeSpeechWav({ text, readingSpeed }) {
-        const { ttsAi } = getClients();
+        const { betaAi: ttsAi } = getGeminiClients();
         const response = await withTimeout(
           ttsAi.models.generateContent({
             model: TTS_MODEL,
@@ -361,7 +451,7 @@ Output two XML-style blocks in this exact order and nothing else:
         isMasteryCheck,
         callbacks,
       }) {
-        const { liveAi } = getClients();
+        const { betaAi: liveAi } = getGeminiClients();
         const systemInstruction = buildCoachSystemInstruction({
           child,
           subject,
