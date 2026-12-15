@@ -1,4 +1,5 @@
 import {
+  HomeworkScanResponse,
   MasteryCheckResult,
   MasteryStatus,
   SessionSummaryResponse,
@@ -220,5 +221,52 @@ export function parseSessionSummaryResponse(
       sanitizePlainText(obj.nextStepTip, 240) ||
       `Try a quick Mastery Check on ${fallback.topic} next session.`,
     starsAwarded,
+  };
+}
+
+export function parseHomeworkScanJson(
+  jsonText: string,
+  fallbackSubject: string
+): HomeworkScanResponse {
+  let obj: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(jsonText.trim());
+    if (parsed && typeof parsed === 'object') {
+      obj = parsed as Record<string, unknown>;
+    }
+  } catch {
+    throw new Error('Could not parse worksheet diagnosis cleanly. Please snap a clearer view.');
+  }
+
+  const stepHints = Array.isArray(obj.stepHints)
+    ? obj.stepHints.slice(0, 4).map((h) => sanitizePlainText(h, 180)).filter(Boolean)
+    : [];
+
+  const visualChoices = Array.isArray(obj.visualChoices)
+    ? obj.visualChoices.slice(0, 4).map((c) => sanitizePlainText(c, 80)).filter(Boolean)
+    : [];
+
+  return {
+    detectedSubject:
+      sanitizePlainText(obj.detectedSubject, 60) || sanitizePlainText(fallbackSubject, 60) || 'Homework Help',
+    detectedTopic:
+      sanitizePlainText(obj.detectedTopic, 100) || 'Step-by-Step Worksheet Coaching',
+    studentWorkObservation:
+      sanitizePlainText(obj.studentWorkObservation, 260) ||
+      'No completed student steps detected yet — ready to begin together.',
+    gentleDiagnosis:
+      sanitizePlainText(obj.gentleDiagnosis ?? obj.diagnosisSummary, 320) ||
+      'Let us break this question down one calm step at a time.',
+    firstSocraticQuestion:
+      sanitizePlainText(obj.firstSocraticQuestion, 240) ||
+      'What information or numbers can we spot first in this question?',
+    stepHints:
+      stepHints.length > 0
+        ? stepHints
+        : ['Read what the question is asking for first.', 'Identify the key numbers or clue words.'],
+    visualChoices:
+      visualChoices.length >= 2
+        ? visualChoices
+        : ['Break it into steps', 'Give me a smaller clue'],
   };
 }

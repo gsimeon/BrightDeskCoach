@@ -3,7 +3,7 @@ import { CoachingLanguage, CoachingSession } from '../types';
 export interface BadgeDefinition {
   id: string;
   title: string;
-  language: 'french' | 'spanish' | 'bilingual' | 'general';
+  language: CoachingLanguage | 'bilingual' | 'general';
   milestoneSummary: string;
   encouragement: string;
   tone: 'sky' | 'amber' | 'emerald';
@@ -46,9 +46,25 @@ export const BADGE_CATALOG: BadgeDefinition[] = [
     id: 'bilingual_bridge',
     title: 'Bilingual Bridge',
     language: 'bilingual',
-    milestoneSummary: 'Practiced and earned milestones in both French and Spanish.',
+    milestoneSummary: 'Practiced and earned milestones in two or more global languages.',
     encouragement: 'Amazing language skills! You unlocked the Bilingual Bridge badge!',
     tone: 'emerald',
+  },
+  {
+    id: 'heritage_polyglot',
+    title: 'Heritage & World Explorer',
+    language: 'bilingual',
+    milestoneSummary: 'Practiced Yoruba, Igbo, Hausa, Swahili, Mandarin, or Arabic with Coach Sunny.',
+    encouragement: 'Wonderful cultural curiosity! You unlocked the Heritage & World Explorer badge!',
+    tone: 'amber',
+  },
+  {
+    id: 'fluency_reader',
+    title: 'Read-Along Star',
+    language: 'general',
+    milestoneSummary: 'Completed a Read Along With Me oral fluency practice or strong phonics run.',
+    encouragement: 'What a clear, steady reader! You unlocked the Read-Along Star badge!',
+    tone: 'sky',
   },
   {
     id: 'confident_speaker',
@@ -68,6 +84,27 @@ export function isSpanishSessionMeta(subject: string, lang?: CoachingLanguage): 
   return lang === 'spanish' || subject.toLowerCase().includes('spanish');
 }
 
+export function isHeritageOrAsianLanguageMeta(
+  subject: string,
+  lang?: CoachingLanguage
+): boolean {
+  const s = subject.toLowerCase();
+  return (
+    lang === 'yoruba' ||
+    lang === 'igbo' ||
+    lang === 'hausa' ||
+    lang === 'swahili' ||
+    lang === 'mandarin' ||
+    lang === 'arabic' ||
+    s.includes('yoruba') ||
+    s.includes('igbo') ||
+    s.includes('hausa') ||
+    s.includes('swahili') ||
+    s.includes('mandarin') ||
+    s.includes('arabic')
+  );
+}
+
 export function getBadgeById(id: string): BadgeDefinition | undefined {
   return BADGE_CATALOG.find((b) => b.id === id);
 }
@@ -81,6 +118,7 @@ export interface BadgeEvaluationInput {
     turnsInSession: number;
     starsInSession: number;
     isFinishing?: boolean;
+    completedReadAlong?: boolean;
   };
 }
 
@@ -96,6 +134,8 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
   let spanishTotalStars = 0;
   let spanishTotalTurns = 0;
 
+  let worldSessionsCount = 0;
+
   for (const s of childSessions) {
     if (isFrenchSessionMeta(s.subject, s.coachingLanguage)) {
       frenchSessionsCount += 1;
@@ -107,6 +147,9 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
       spanishTotalStars += s.starsAwarded;
       spanishTotalTurns += s.turnsCount;
     }
+    if (isHeritageOrAsianLanguageMeta(s.subject, s.coachingLanguage)) {
+      worldSessionsCount += 1;
+    }
   }
 
   const isCurrFrench = currentSession
@@ -114,6 +157,9 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
     : false;
   const isCurrSpanish = currentSession
     ? isSpanishSessionMeta(currentSession.subject, currentSession.coachingLanguage)
+    : false;
+  const isCurrWorld = currentSession
+    ? isHeritageOrAsianLanguageMeta(currentSession.subject, currentSession.coachingLanguage)
     : false;
 
   if (currentSession) {
@@ -126,6 +172,9 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
       spanishTotalStars += currentSession.starsInSession;
       spanishTotalTurns += currentSession.turnsInSession;
       if (currentSession.isFinishing) spanishSessionsCount += 1;
+    }
+    if (isCurrWorld && (currentSession.turnsInSession >= 1 || currentSession.isFinishing)) {
+      worldSessionsCount += 1;
     }
   }
 
@@ -169,11 +218,20 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
     grant('spanish_scholar');
   }
 
+  if (worldSessionsCount >= 1) {
+    grant('heritage_polyglot');
+  }
+
+  if (currentSession?.completedReadAlong) {
+    grant('fluency_reader');
+  }
+
   const hasFrench =
     unlockedNow.has('french_explorer') || unlockedNow.has('french_scholar');
   const hasSpanish =
     unlockedNow.has('spanish_explorer') || unlockedNow.has('spanish_scholar');
-  if (hasFrench && hasSpanish) {
+  const hasWorld = unlockedNow.has('heritage_polyglot');
+  if ((hasFrench && hasSpanish) || (hasWorld && (hasFrench || hasSpanish))) {
     grant('bilingual_bridge');
   }
 

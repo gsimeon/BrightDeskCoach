@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { evaluateReadAlongPassage } from '../server/services/readAlongService';
 import {
   MAX_AUDIO_BASE64_LENGTH,
   sanitizePlainText,
   validateAndSanitizeChild,
   validateAudioPayload,
+  validateCoachingLanguage,
+  validateCurriculumFramework,
   validateCurriculumUnitContext,
   validateHistory,
+  validateImagePayload,
 } from '../server/validation';
 
 test('sanitizePlainText removes angle brackets, control chars, and clamps length', () => {
@@ -91,3 +95,34 @@ test('validateCurriculumUnitContext enforces catalog authority and sanitizes cus
   assert.equal(customUnit.levelBand, 'jss');
   assert.equal(customUnit.objectives[0].includes('<'), false);
 });
+
+test('validateCoachingLanguage, validateCurriculumFramework, validateImagePayload, and evaluateReadAlongPassage validate Wave 2-3 inputs', () => {
+  assert.equal(validateCoachingLanguage('yoruba'), 'yoruba');
+  assert.equal(validateCoachingLanguage('mandarin'), 'mandarin');
+  assert.equal(validateCoachingLanguage('klingon'), 'english');
+
+  assert.equal(validateCurriculumFramework('uk'), 'uk');
+  assert.equal(validateCurriculumFramework('unknown'), 'nerdc');
+
+  const okImg = validateImagePayload('data:image/jpeg;base64,/9j/4AAQ', 'image/jpg');
+  assert.equal(okImg.ok, true);
+  if (okImg.ok) {
+    assert.equal(okImg.mimeType, 'image/jpeg');
+    assert.equal(okImg.imageBase64, '/9j/4AAQ');
+  }
+  assert.equal(validateImagePayload('AAAA', 'image/svg+xml').ok, false);
+
+  const fluency = evaluateReadAlongPassage({
+    childName: 'Chidi',
+    targetText: 'The quick brown fox jumps over the lazy dog today',
+    spokenTranscript: 'The quick brown cat jumps over the dog today',
+    durationSec: 12,
+  });
+  assert.equal(fluency.totalWordsCount, 10);
+  assert.equal(fluency.matchedWordsCount, 8);
+  assert.equal(fluency.accuracyPct, 80);
+  assert.equal(fluency.earnedFluencyBadge, true);
+  assert.ok(fluency.trickyWords.includes('fox'));
+  assert.ok(fluency.wcpm > 0);
+});
+

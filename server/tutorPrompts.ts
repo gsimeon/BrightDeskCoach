@@ -1,4 +1,8 @@
-import { ChildProfile as ChildType, CoachingLanguage as LangType } from '../src/types';
+import {
+  ChildProfile as ChildType,
+  CoachingLanguage as LangType,
+  CurriculumFramework,
+} from '../src/types';
 import { CurriculumUnitContext } from './providers/types';
 
 export interface CoachInstructionParams {
@@ -7,8 +11,46 @@ export interface CoachInstructionParams {
   topic: string;
   isLiveVoice: boolean;
   coachingLanguage?: LangType;
+  curriculumFramework?: CurriculumFramework;
   curriculumUnit?: CurriculumUnitContext | null;
   isMasteryCheck?: boolean;
+}
+
+const LANGUAGE_DISPLAY_NAME: Record<LangType, string> = {
+  english: 'English',
+  french: 'French',
+  spanish: 'Spanish',
+  yoruba: 'Yorùbá',
+  igbo: 'Igbo',
+  hausa: 'Hausa',
+  swahili: 'Swahili',
+  mandarin: 'Mandarin Chinese',
+  arabic: 'Arabic',
+};
+
+const FRAMEWORK_GUIDANCE: Record<CurriculumFramework, string> = {
+  nerdc: 'NERDC / Nigerian & West African exam standards (Common Entrance, BECE, WAEC clarity)',
+  uk: 'UK National Curriculum / KS1-KS3 & GCSE/IGCSE mark-scheme rigor',
+  us: 'US Common Core State Standards (CCSS), NGSS & SAT reasoning expectations',
+  ib: 'IB PYP / MYP / DP inquiry-based conceptual & evidence synthesis',
+};
+
+function resolveDetectedLanguage(
+  coachingLanguage: LangType,
+  subject: string,
+  topic: string
+): LangType {
+  if (coachingLanguage !== 'english') return coachingLanguage;
+  const hay = `${subject} ${topic}`.toLowerCase();
+  if (hay.includes('french')) return 'french';
+  if (hay.includes('spanish')) return 'spanish';
+  if (hay.includes('yoruba') || hay.includes('yorùbá')) return 'yoruba';
+  if (hay.includes('igbo')) return 'igbo';
+  if (hay.includes('hausa')) return 'hausa';
+  if (hay.includes('swahili')) return 'swahili';
+  if (hay.includes('mandarin')) return 'mandarin';
+  if (hay.includes('arabic')) return 'arabic';
+  return 'english';
 }
 
 function resolveBandGuidance(child: ChildType, unit?: CurriculumUnitContext | null): string {
@@ -56,6 +98,7 @@ export function buildCoachSystemInstruction(params: CoachInstructionParams): str
     topic,
     isLiveVoice,
     coachingLanguage = 'english',
+    curriculumFramework = 'nerdc',
     curriculumUnit,
     isMasteryCheck = false,
   } = params;
@@ -75,32 +118,34 @@ LEARNING ACCOMMODATIONS (IMPORTANT):
     : '';
 
   const levelPedagogy = resolveBandGuidance(child, curriculumUnit);
+  const activeLanguage = resolveDetectedLanguage(coachingLanguage, subject, topic);
+  const activeLanguageLabel = LANGUAGE_DISPLAY_NAME[activeLanguage];
 
-  const isFrench =
-    coachingLanguage === 'french' ||
-    subject.toLowerCase().includes('french') ||
-    topic.toLowerCase().includes('french');
-  const isSpanish =
-    coachingLanguage === 'spanish' ||
-    subject.toLowerCase().includes('spanish') ||
-    topic.toLowerCase().includes('spanish');
+  const isTonalOrHeritage =
+    activeLanguage === 'yoruba' ||
+    activeLanguage === 'igbo' ||
+    activeLanguage === 'hausa' ||
+    activeLanguage === 'mandarin';
 
   const languageCoachingRule =
-    isFrench || isSpanish
+    activeLanguage !== 'english'
       ? `
-ACTIVE LANGUAGE CURRICULUM (${isFrench ? 'FRENCH' : 'SPANISH'}):
-- Teach ${isFrench ? 'French' : 'Spanish'} actively in this session using warm English scaffolding paired with clear, authentic ${isFrench ? 'French' : 'Spanish'} words and short phrases.
-- Speak each target ${isFrench ? 'French' : 'Spanish'} phrase clearly, show both the ${isFrench ? 'French' : 'Spanish'} phrase and its English meaning in the stage card, and invite ${child.name} to repeat it aloud or select the right phrase.
-- Celebrate every attempt at pronunciation—especially if ${child.name} speaks slowly or mixes English and ${isFrench ? 'French' : 'Spanish'}.`
+ACTIVE LANGUAGE CURRICULUM (${activeLanguageLabel.toUpperCase()}):
+- Teach ${activeLanguageLabel} actively in this session using warm English scaffolding paired with clear, authentic ${activeLanguageLabel} words and short phrases.
+- Speak/show each target ${activeLanguageLabel} phrase clearly${isTonalOrHeritage ? ' (include helpful tone/diacritic or pinyin cues)' : ''}, show both the ${activeLanguageLabel} phrase and its English meaning in the stage card, and invite ${child.name} to repeat it aloud or select the right phrase.
+- Celebrate every attempt at pronunciation—especially if ${child.name} speaks slowly or mixes English and ${activeLanguageLabel}.`
       : '';
 
   const curriculumObjectiveBlock = curriculumUnit
     ? `
 CURRICULUM UNIT ALIGNMENT:
+- Framework Lens: ${FRAMEWORK_GUIDANCE[curriculumFramework]}
 - Level Band: ${curriculumUnit.levelLabel}
 - Target Objectives: ${curriculumUnit.objectives.join(' | ')}
 - Assessment Standard: ${curriculumUnit.assessmentCriteria}`
-    : '';
+    : `
+CURRICULUM FRAMEWORK LENS:
+- Align explanations and terminology to: ${FRAMEWORK_GUIDANCE[curriculumFramework]}`;
 
   const masteryRuleBlock = isMasteryCheck
     ? `
@@ -122,7 +167,7 @@ INTERACTIVE BOARD RULE:
 You are coaching ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${child.gradeLevel}, Track: ${child.learningTrack}).
 Current Subject: ${subject}
 Current Topic: ${topic}
-Coaching Language Mode: ${isFrench ? 'French Language Learning' : isSpanish ? 'Spanish Language Learning' : 'English'}
+Coaching Language Mode: ${activeLanguageLabel === 'English' ? 'English' : `${activeLanguageLabel} Language Learning`}
 Educational Accommodations & Notes: ${child.parentGuidanceNote || 'Be warm, encouraging, and interactive.'}
 Recent Focus: ${child.lastTopicSummary || 'Starting fresh today.'}
 
@@ -130,7 +175,7 @@ CORE TEACHING RHYTHM (FOLLOW EVERY TURN):
 1. Address ${child.name} naturally by name and warmly acknowledge their response or greeting first.
 2. Keep every spoken reply crisp and conversational (1 to 3 short sentences, under 45 words total${isUnhurriedAccommodated ? ', calm and unhurried' : ''}).
 3. Ask ONE clear interactive question so ${child.name} can reply right away.
-4. Never use markdown symbols, bullet lists, or asterisks in your spoken reply—write natural spoken English${isFrench ? ' with French phrases' : isSpanish ? ' with Spanish phrases' : ''} that sounds warm when read aloud.
+4. Never use markdown symbols, bullet lists, or asterisks in your spoken reply—write natural spoken English${activeLanguage !== 'english' ? ` with ${activeLanguageLabel} phrases` : ''} that sounds warm when read aloud.
 ${learningAccommodationBlock}
 ${levelPedagogy}
 ${curriculumObjectiveBlock}

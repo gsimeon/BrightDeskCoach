@@ -488,6 +488,47 @@ export function ChildProgressChart({ child, sessions }: ChildProgressChartProps)
           </div>
         </div>
       )}
+
+      {(child.recentFluencyHistory?.length ?? 0) > 0 && (
+        <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-display text-sm font-semibold text-slate-900">
+                Oral Reading Fluency (WCPM &amp; Phonics Accuracy Over Time)
+              </h4>
+              <p className="text-xs text-slate-500">
+                Latest Read-Along speed: <span className="font-mono-num font-semibold text-emerald-700">{child.recentFluencyWcpm ?? child.recentFluencyHistory![child.recentFluencyHistory!.length - 1].wcpm} WCPM</span> ·{' '}
+                Latest accuracy: <span className="font-mono-num font-semibold text-sky-700">{child.recentFluencyHistory![child.recentFluencyHistory!.length - 1].accuracyPct}%</span>
+              </p>
+            </div>
+            <span className="text-[11px] text-slate-500 font-mono-num">
+              {child.recentFluencyHistory!.length} check{child.recentFluencyHistory!.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="h-[210px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={child.recentFluencyHistory!.map((entry, idx) => ({
+                  label: `#${idx + 1} ${new Date(entry.recordedAtIso).toLocaleDateString([], { month: 'short', day: 'numeric' })}`,
+                  wcpm: entry.wcpm,
+                  accuracyPct: entry.accuracyPct,
+                  passageTitle: entry.passageTitle,
+                }))}
+                margin={{ top: 8, right: 12, left: -12, bottom: 4 }}
+              >
+                <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
+                <YAxis yAxisId="left" allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <YAxis yAxisId="right" orientation="right" domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <Tooltip />
+                <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
+                <Bar yAxisId="left" dataKey="wcpm" name="WCPM" fill="#10B981" radius={[6, 6, 0, 0]} barSize={24} />
+                <Line yAxisId="right" type="monotone" dataKey="accuracyPct" name="Accuracy %" stroke="#0284C7" strokeWidth={2.5} dot={{ r: 3.5, fill: '#0284C7' }} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

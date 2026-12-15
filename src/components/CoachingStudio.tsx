@@ -3,9 +3,14 @@ import {
   ArrowLeft,
   Award,
   BookOpen,
+  Camera,
   CheckCircle2,
+  Clock,
+  Download,
+  FileText,
   Film,
   Languages,
+  Lightbulb,
   Loader2,
   Mic,
   MicOff,
@@ -22,11 +27,16 @@ import { BadgeDefinition, evaluateNewlyUnlockedBadges } from '../data/badges';
 import { formatClassLevel, getSubjectSuggestionsForChild } from '../data/curriculum';
 import { resolveLessonMedia, topicHasVideoLesson } from '../data/lessonMedia';
 import {
+  COACHING_LANGUAGE_OPTIONS,
+  CURRICULUM_CATALOG,
   CURRICULUM_CATALOG_VERSION,
   CURRICULUM_SOURCE,
   findCurriculumUnit,
+  formatFrameworkReference,
   getCatalogUnitsForBand,
   inferLevelBandFromChild,
+  pickNextUnitQuestion,
+  resolveStudioDeskMode,
 } from '../data/curriculumCatalog';
 import {
   blobToBase64,
@@ -35,27 +45,72 @@ import {
   WavAudioPlayer,
 } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
+import {
+  downloadThreeLessonsOffline,
+  isUnitSavedOffline,
+  queueOfflineAttempt,
+  saveOfflinePackBundle,
+} from '../lib/offlinePacks';
 import { readSseStream } from '../lib/sseStream';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CurriculumFramework,
   CurriculumLabelMode,
+  HomeworkScanResponse,
   LevelBand,
   MasteryStatus,
   SpeechMode,
   StageCard,
+  StudioDeskMode,
   TutorTurnMessage,
   TutorTurnResponse,
 } from '../types';
 import { ChildAvatar } from './ChildAvatar';
+import { InteractiveStageWidget } from './InteractiveStageWidgets';
 import { LessonVideoPlayer } from './LessonVideoPlayer';
+import { MathText } from './MathText';
+import { ReadAlongCoach } from './ReadAlongCoach';
+import { SnapAndCoachModal } from './SnapAndCoachModal';
+import { StemDiagramVisual } from './StemDiagramVisual';
+
+function getChoiceVisualCue(choice: string, subject: string, topic: string): string {
+  const c = choice.toLowerCase();
+  const s = `${subject} ${topic}`.toLowerCase();
+  if (c.includes('red') || c.includes('apple')) return '🍎';
+  if (c.includes('yellow') || c.includes('banana') || c.includes('sun')) return '🍌';
+  if (c.includes('blue') || c.includes('sky') || c.includes('water') || c.includes('rain')) return '💧';
+  if (c.includes('green') || c.includes('leaf') || c.includes('plant') || c.includes('root')) return '🌱';
+  if (c.includes('circle') || c.includes('round')) return '⚪';
+  if (c.includes('square')) return '🟦';
+  if (c.includes('star')) return '⭐';
+  if (c.includes('triangle')) return '🔺';
+  if (c.includes('cow') || c.includes('moo')) return '🐮';
+  if (c.includes('duck') || c.includes('quack')) return '🦆';
+  if (c.includes('lion') || c.includes('roar')) return '🦁';
+  if (c.includes('cat')) return '🐱';
+  if (c.includes('bed')) return '🛏️';
+  if (c.includes('pen')) return '🖊️';
+  if (s.includes('counting') || s.includes('number') || s.includes('math')) return '🔢';
+  if (s.includes('french') || s.includes('spanish') || s.includes('yoruba') || s.includes('igbo') || s.includes('hausa') || s.includes('swahili') || s.includes('mandarin') || s.includes('arabic')) return '🌍';
+  return '✨';
+}
 
 interface CoachingStudioProps {
   child: ChildProfile;
   labelMode: CurriculumLabelMode;
+  curriculumFramework?: CurriculumFramework;
   childSessions?: CoachingSession[];
+  initialLaunchTarget?: { unitId?: string; subject: string; topic: string } | null;
   onAwardBadges?: (childId: string, allBadgeIds: string[]) => Promise<void>;
+  onFluencyComplete?: (
+    childId: string,
+    wcpm: number,
+    earnedFluencyBadge: boolean,
+    accuracyPct?: number,
+    passageTitle?: string
+  ) => Promise<void>;
   onBackToLauncher: () => void;
   onSaveSession: (params: {
     child: ChildProfile;
@@ -86,8 +141,11 @@ type StudioState = 'idle' | 'speaking' | 'listening' | 'thinking' | 'live_connec
 export function CoachingStudio({
   child,
   labelMode,
+  curriculumFramework = 'nerdc',
   childSessions = [],
+  initialLaunchTarget = null,
   onAwardBadges,
+  onFluencyComplete,
   onBackToLauncher,
   onSaveSession,
 }: CoachingStudioProps) {
@@ -96,15 +154,31 @@ export function CoachingStudio({
   const normalizeSpeechMode = (mode?: SpeechMode): SpeechMode =>
     mode === 'live_conversation' ? 'live_conversation' : 'patient_turn';
 
-  const [selectedSubject, setSelectedSubject] = useState(suggestions[0].subject);
-  const [selectedTopic, setSelectedTopic] = useState(suggestions[0].topics[0]);
+  const [selectedSubject, setSelectedSubject] = useState(
+    initialLaunchTarget?.subject || suggestions[0].subject
+  );
+  const [selectedTopic, setSelectedTopic] = useState(
+    initialLaunchTarget?.topic || suggestions[0].topics[0]
+  );
   const [customTopic, setCustomTopic] = useState('');
   const [speechMode, setSpeechMode] = useState<SpeechMode>(() =>
     normalizeSpeechMode(child.speechMode)
   );
   const [coachingLanguage, setCoachingLanguage] = useState<CoachingLanguage>('english');
+  const [deskMode, setDeskMode] = useState<StudioDeskMode>(() => resolveStudioDeskMode(child));
+  const [showPlayTranscript, setShowPlayTranscript] = useState(false);
   const [isMasteryCheck, setIsMasteryCheck] = useState(false);
   const [curatedQuestionIdx, setCuratedQuestionIdx] = useState(0);
+  const [timedCheckEnabled, setTimedCheckEnabled] = useState(false);
+  const [timerSecondsLeft, setTimerSecondsLeft] = useState<number | null>(null);
+  const [examScratchpad, setExamScratchpad] = useState('');
+  const [essayDraft, setEssayDraft] = useState('');
+  const [showExamHints, setShowExamHints] = useState(false);
+  const [showEssayRubric, setShowEssayRubric] = useState(false);
+  const [showSnapModal, setShowSnapModal] = useState(false);
+  const [showReadAlongModal, setShowReadAlongModal] = useState(false);
+  const [offlinePackStatusMsg, setOfflinePackStatusMsg] = useState<string | null>(null);
+  const [downloadingTravelPack, setDownloadingTravelPack] = useState(false);
 
   const [sessionStarted, setSessionStarted] = useState(false);
   const [studioState, setStudioState] = useState<StudioState>('idle');
@@ -119,7 +193,11 @@ export function CoachingStudio({
   const [savedSummary, setSavedSummary] = useState<CoachingSession | null>(null);
   const [stageViewMode, setStageViewMode] = useState<'picture' | 'video'>(() =>
     (child.age <= 7 || child.visualSupportLevel === 'high_visual') &&
-    topicHasVideoLesson(suggestions[0].subject, suggestions[0].topics[0], 'english')
+    topicHasVideoLesson(
+      initialLaunchTarget?.subject || suggestions[0].subject,
+      initialLaunchTarget?.topic || suggestions[0].topics[0],
+      'english'
+    )
       ? 'video'
       : 'picture'
   );
@@ -161,6 +239,7 @@ export function CoachingStudio({
   const masteryScoreSumRef = useRef(0);
   const masteryReceiptsRef = useRef<string[]>([]);
   const activeCuratedQuestionRef = useRef<{ unitId: string; questionId: string } | null>(null);
+  const seenCuratedIdsRef = useRef<string[]>([]);
   const childTurnsCountRef = useRef(0);
   const selectedSubjectRef = useRef(selectedSubject);
   const coachingLanguageRef = useRef(coachingLanguage);
@@ -206,14 +285,30 @@ export function CoachingStudio({
     };
   }, []);
 
+  // Optional countdown timer for Exam Desk timed mastery checks
+  useEffect(() => {
+    if (timerSecondsLeft === null || timerSecondsLeft <= 0) return;
+    const id = window.setInterval(() => {
+      setTimerSecondsLeft((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerSecondsLeft]);
+
   // Reset studio when switching child
   useEffect(() => {
     cleanupAllAudioAndSocket();
     const first = getSubjectSuggestionsForChild(child)[0];
-    setSelectedSubject(first.subject);
-    setSelectedTopic(first.topics[0]);
+    const startSubject = initialLaunchTarget?.subject || first.subject;
+    const startTopic = initialLaunchTarget?.topic || first.topics[0];
+    const matchedOpt = COACHING_LANGUAGE_OPTIONS.find(
+      (opt) => opt.id !== 'english' && opt.subjectName === startSubject
+    );
+    setSelectedSubject(startSubject);
+    setSelectedTopic(startTopic);
     setSpeechMode(normalizeSpeechMode(child.speechMode));
-    setCoachingLanguage('english');
+    setCoachingLanguage(matchedOpt?.id ?? 'english');
+    setDeskMode(resolveStudioDeskMode(child));
+    setShowPlayTranscript(false);
     setSessionStarted(false);
     setStudioState('idle');
     setMessages([]);
@@ -228,18 +323,24 @@ export function CoachingStudio({
     masteryScoreSumRef.current = 0;
     masteryReceiptsRef.current = [];
     activeCuratedQuestionRef.current = null;
+    seenCuratedIdsRef.current = [];
     childTurnsCountRef.current = 0;
     setSessionStars(0);
     setMasteryPassed(0);
     setMasteryTotal(0);
     setIsMasteryCheck(false);
     setCuratedQuestionIdx(0);
+    setTimerSecondsLeft(null);
+    setExamScratchpad('');
+    setShowExamHints(false);
+    setShowEssayRubric(false);
+    setOfflinePackStatusMsg(null);
     setSavedSummary(null);
     setErrorMsg(null);
     setLessonImageFailed(false);
     setStageViewMode(
       (child.age <= 7 || child.visualSupportLevel === 'high_visual') &&
-        topicHasVideoLesson(first.subject, first.topics[0], 'english')
+        topicHasVideoLesson(startSubject, startTopic, matchedOpt?.id ?? 'english')
         ? 'video'
         : 'picture'
     );
@@ -253,7 +354,7 @@ export function CoachingStudio({
       choices: [],
       stepLabel: 'Welcome Desk',
     });
-  }, [child.id]);
+  }, [child.id, initialLaunchTarget?.subject, initialLaunchTarget?.topic]);
 
   useEffect(() => {
     setLessonImageFailed(false);
@@ -322,7 +423,17 @@ export function CoachingStudio({
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(clean);
       utterance.lang =
-        lang === 'french' ? 'fr-FR' : lang === 'spanish' ? 'es-ES' : 'en-US';
+        lang === 'french'
+          ? 'fr-FR'
+          : lang === 'spanish'
+            ? 'es-ES'
+            : lang === 'mandarin'
+              ? 'zh-CN'
+              : lang === 'swahili'
+                ? 'sw-KE'
+                : lang === 'arabic'
+                  ? 'ar-SA'
+                  : 'en-US';
       utterance.rate =
         readingSpeed === 'gentle' ? 0.85 : readingSpeed === 'brisk' ? 1.12 : 0.98;
       utterance.onend = () => onEnd?.();
@@ -547,6 +658,7 @@ export function CoachingStudio({
           subject: selectedSubject,
           topic: selectedTopic,
           coachingLanguage,
+          curriculumFramework,
           curriculumUnit: activeUnit,
           unitId: activeUnit?.id,
           isMasteryCheck: effectiveMasteryCheck,
@@ -821,6 +933,7 @@ export function CoachingStudio({
             subject: selectedSubject,
             topic: selectedTopic,
             coachingLanguage,
+            curriculumFramework,
             curriculumUnit: unit,
             isMasteryCheck,
           })
@@ -962,21 +1075,19 @@ export function CoachingStudio({
     setCoachingLanguage(lang);
     setSavedSummary(null);
 
-    if (lang === 'french') {
-      const frenchGroup = suggestions.find((s) => s.subject === 'French Language');
-      if (frenchGroup && selectedSubject !== 'French Language') {
-        setSelectedSubject(frenchGroup.subject);
-        setSelectedTopic(frenchGroup.topics[0]);
-      }
-    } else if (lang === 'spanish') {
-      const spanishGroup = suggestions.find((s) => s.subject === 'Spanish Language');
-      if (spanishGroup && selectedSubject !== 'Spanish Language') {
-        setSelectedSubject(spanishGroup.subject);
-        setSelectedTopic(spanishGroup.topics[0]);
+    if (lang !== 'english') {
+      const langOpt = COACHING_LANGUAGE_OPTIONS.find((opt) => opt.id === lang);
+      const langGroup = langOpt
+        ? suggestions.find((s) => s.subject === langOpt.subjectName)
+        : undefined;
+      if (langGroup && selectedSubject !== langGroup.subject) {
+        setSelectedSubject(langGroup.subject);
+        setSelectedTopic(langGroup.topics[0]);
       }
     } else if (
-      selectedSubject === 'French Language' ||
-      selectedSubject === 'Spanish Language'
+      COACHING_LANGUAGE_OPTIONS.some(
+        (opt) => opt.id !== 'english' && opt.subjectName === selectedSubject
+      )
     ) {
       setSelectedSubject(suggestions[0].subject);
       setSelectedTopic(suggestions[0].topics[0]);
@@ -997,9 +1108,47 @@ export function CoachingStudio({
     if (!clean) return;
     setTextDraft('');
     setErrorMsg(null);
+    setTimerSecondsLeft(null);
 
     const curatedCtx = activeCuratedQuestionRef.current;
     if (curatedCtx) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const unit = CURRICULUM_CATALOG.find((u) => u.id === curatedCtx.unitId);
+        const question = unit?.assessmentQuestions.find((q) => q.id === curatedCtx.questionId);
+        if (question) {
+          const { attempt, localFeedback } = queueOfflineAttempt({
+            childId: child.id,
+            unitId: curatedCtx.unitId,
+            question,
+            submittedAnswer: clean,
+          });
+          activeCuratedQuestionRef.current = null;
+          masteryTotalRef.current += 1;
+          if (attempt.correct) masteryPassedRef.current += 1;
+          setMasteryTotal(masteryTotalRef.current);
+          setMasteryPassed(masteryPassedRef.current);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `off_c_${Date.now()}`,
+              speaker: 'child',
+              text: clean,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            },
+            {
+              id: `off_t_${Date.now() + 1}`,
+              speaker: 'coach',
+              text: localFeedback,
+              feedbackTone: attempt.correct ? 'celebrate' : 'guide',
+              feedbackLabel: 'Offline Practice Check',
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            },
+          ]);
+          setOfflinePackStatusMsg('Offline answer queued — will sync automatically when online.');
+          return;
+        }
+      }
+
       setStudioState('thinking');
       try {
         const idToken = await getAuthIdToken();
@@ -1091,10 +1240,12 @@ export function CoachingStudio({
     masteryScoreSumRef.current = 0;
     masteryReceiptsRef.current = [];
     activeCuratedQuestionRef.current = null;
+    seenCuratedIdsRef.current = [];
     setSessionStars(0);
     setMasteryPassed(0);
     setMasteryTotal(0);
     setCuratedQuestionIdx(0);
+    setTimerSecondsLeft(null);
     setSessionStarted(false);
     setSavedSummary(null);
   }
@@ -1102,7 +1253,12 @@ export function CoachingStudio({
   function handleLoadCuratedQuestion() {
     if (!activeCurriculumUnit || activeCurriculumUnit.assessmentQuestions.length === 0) return;
     const questions = activeCurriculumUnit.assessmentQuestions;
-    const q = questions[curatedQuestionIdx % questions.length];
+    const q = pickNextUnitQuestion(activeCurriculumUnit, seenCuratedIdsRef.current) ?? questions[0];
+    if (!seenCuratedIdsRef.current.includes(q.id)) {
+      seenCuratedIdsRef.current.push(q.id);
+    } else if (seenCuratedIdsRef.current.length >= questions.length) {
+      seenCuratedIdsRef.current = [q.id];
+    }
     activeCuratedQuestionRef.current = {
       unitId: activeCurriculumUnit.id,
       questionId: q.id,
@@ -1111,13 +1267,44 @@ export function CoachingStudio({
     setCuratedQuestionIdx((prev) => prev + 1);
     setIsMasteryCheck(true);
     setSessionStarted(true);
+    if (deskMode === 'exam_desk' && timedCheckEnabled) {
+      setTimerSecondsLeft(60);
+    }
     setStageCard({
       title: `${activeCurriculumUnit.topic} (${activeCurriculumUnit.term})`,
       promptDisplay: q.prompt,
       visualHint: activeCurriculumUnit.lessonContent.overview,
       choices: q.choices,
-      stepLabel: `Curated Mastery Check ${(curatedQuestionIdx % questions.length) + 1}/${questions.length}`,
+      stepLabel: `Mastery Check ${(curatedQuestionIdx % questions.length) + 1}/${questions.length}`,
     });
+  }
+
+  function handleApplyHomeworkScan(scan: HomeworkScanResponse) {
+    setSelectedSubject(scan.detectedSubject || selectedSubject);
+    setSelectedTopic(scan.detectedTopic || selectedTopic);
+    setSessionStarted(true);
+    setSavedSummary(null);
+    setErrorMsg(null);
+    setStageCard({
+      title: `Homework Coach · ${scan.detectedTopic}`,
+      promptDisplay: scan.firstSocraticQuestion,
+      visualHint: scan.gentleDiagnosis,
+      choices: scan.visualChoices.length > 0 ? scan.visualChoices : [],
+      stepLabel: 'Snap & Coach',
+    });
+    const coachText = `${scan.studentWorkObservation} ${scan.gentleDiagnosis} ${scan.firstSocraticQuestion}`.trim();
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `scan_${Date.now()}`,
+        speaker: 'coach',
+        text: coachText,
+        feedbackTone: 'guide',
+        feedbackLabel: 'Snap & Coach',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    ]);
+    speakQuickPrompt(scan.firstSocraticQuestion);
   }
 
   function handleTakeABreath() {
@@ -1318,29 +1505,43 @@ export function CoachingStudio({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Curriculum Language Selector */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Curriculum Language Selector (8 languages) */}
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 rounded-xl text-xs font-medium text-slate-700">
+            <Languages className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+            <select
+              aria-label="Lesson language"
+              value={coachingLanguage}
+              onChange={(e) => handleSelectLanguage(e.target.value as CoachingLanguage)}
+              className="bg-transparent font-semibold text-slate-800 focus:outline-none cursor-pointer"
+            >
+              {COACHING_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label} ({opt.nativeGreeting})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/* Morphing Desk Selector */}
           <div
             role="group"
-            aria-label="Lesson language"
+            aria-label="Studio desk mode"
             className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
           >
-            <span className="pl-2 pr-1 text-slate-500 inline-flex items-center" aria-hidden="true">
-              <Languages className="w-3.5 h-3.5" />
-            </span>
             {(
               [
-                { id: 'english', label: 'English' },
-                { id: 'french', label: 'French' },
-                { id: 'spanish', label: 'Spanish' },
+                { id: 'play_desk', label: 'Play' },
+                { id: 'focus_desk', label: 'Focus' },
+                { id: 'exam_desk', label: 'Exam' },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => handleSelectLanguage(opt.id)}
+                onClick={() => setDeskMode(opt.id)}
                 className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  coachingLanguage === opt.id
+                  deskMode === opt.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -1419,14 +1620,12 @@ export function CoachingStudio({
                   setSelectedSubject(group.subject);
                   setSelectedTopic(group.topics[0]);
                   setSavedSummary(null);
-                  if (group.subject === 'French Language') {
-                    setCoachingLanguage('french');
-                  } else if (group.subject === 'Spanish Language') {
-                    setCoachingLanguage('spanish');
-                  } else if (
-                    coachingLanguage === 'french' ||
-                    coachingLanguage === 'spanish'
-                  ) {
+                  const langOpt = COACHING_LANGUAGE_OPTIONS.find(
+                    (opt) => opt.id !== 'english' && opt.subjectName === group.subject
+                  );
+                  if (langOpt) {
+                    setCoachingLanguage(langOpt.id);
+                  } else if (coachingLanguage !== 'english') {
                     setCoachingLanguage('english');
                   }
                 }}
@@ -1441,21 +1640,41 @@ export function CoachingStudio({
             ))}
           </div>
 
-          <form onSubmit={handleApplyCustomTopic} className="flex items-center gap-2">
-            <input
-              type="text"
-              value={customTopic}
-              onChange={(e) => setCustomTopic(e.target.value)}
-              placeholder="Or type any homework topic..."
-              className="px-3 py-2 text-xs bg-[#FAFBFD] border border-slate-200 rounded-xl focus:outline-none focus:border-sky-500 w-56"
-            />
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              type="submit"
-              className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-xl hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              type="button"
+              onClick={() => setShowSnapModal(true)}
+              className="px-3 py-2 text-xs font-semibold bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              Set Topic
+              <Camera className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+              <span>Snap &amp; Coach</span>
             </button>
-          </form>
+
+            <button
+              type="button"
+              onClick={() => setShowReadAlongModal(true)}
+              className="px-3 py-2 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              <span>Read Along</span>
+            </button>
+
+            <form onSubmit={handleApplyCustomTopic} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={customTopic}
+                onChange={(e) => setCustomTopic(e.target.value)}
+                placeholder="Or type any homework topic..."
+                className="px-3 py-2 text-xs bg-[#FAFBFD] border border-slate-200 rounded-xl focus:outline-none focus:border-sky-500 w-48"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white rounded-xl hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Set Topic
+              </button>
+            </form>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
@@ -1530,27 +1749,87 @@ export function CoachingStudio({
                 {activeCurriculumUnit.levelLabel} <span aria-hidden="true">·</span>{' '}
                 {activeCurriculumUnit.term} <span aria-hidden="true">·</span>{' '}
                 {activeCurriculumUnit.subtopics.slice(0, 2).join(' · ')}
+                {activeCurriculumUnit.examTags && activeCurriculumUnit.examTags.length > 0 && (
+                  <>
+                    {' '}
+                    <span aria-hidden="true">·</span>{' '}
+                    <span className="font-semibold text-indigo-700">
+                      {activeCurriculumUnit.examTags.join(' / ')}
+                    </span>
+                  </>
+                )}
               </p>
               <p className="text-[11px] text-slate-500">
-                {activeCurriculumUnit.nerdcReference} <span aria-hidden="true">·</span> v
-                {CURRICULUM_CATALOG_VERSION}
+                {formatFrameworkReference(activeCurriculumUnit, curriculumFramework)}{' '}
+                <span aria-hidden="true">·</span> v{CURRICULUM_CATALOG_VERSION}
               </p>
+              {offlinePackStatusMsg && (
+                <p className="text-[11px] font-semibold text-emerald-700">
+                  {offlinePackStatusMsg}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  saveOfflinePackBundle(activeCurriculumUnit);
+                  setOfflinePackStatusMsg(
+                    `"${activeCurriculumUnit.topic}" saved offline for travel or low-data practice.`
+                  );
+                }}
+                className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                <span>
+                  {isUnitSavedOffline(activeCurriculumUnit.id)
+                    ? 'Saved Offline'
+                    : 'Save Offline Pack'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={downloadingTravelPack}
+                onClick={async () => {
+                  setDownloadingTravelPack(true);
+                  try {
+                    const result = await downloadThreeLessonsOffline(child, childSessions);
+                    setOfflinePackStatusMsg(
+                      `Saved ${result.savedUnits.length} travel lessons + ${result.cachedAssetCount} visual assets for offline flight/car practice.`
+                    );
+                  } finally {
+                    setDownloadingTravelPack(false);
+                  }
+                }}
+                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+              >
+                {downloadingTravelPack ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                )}
+                <span>Download 3 Travel Lessons</span>
+              </button>
+
               {activeCurriculumUnit.assessmentQuestions.length > 0 && (
                 <button
                   type="button"
                   onClick={handleLoadCuratedQuestion}
                   className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Load Curated Check Question
+                  Load Check Question ({activeCurriculumUnit.assessmentQuestions.length} pool)
                 </button>
               )}
-              <span className="text-[11px] font-medium text-indigo-700">
-                {isMasteryCheck
-                  ? 'Assessment checks enabled'
-                  : 'Effort stars active · Mastery Check ready'}
-              </span>
+              {deskMode === 'play_desk' && (
+                <button
+                  type="button"
+                  onClick={() => setShowPlayTranscript((s) => !s)}
+                  className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-xs font-medium rounded-lg cursor-pointer"
+                >
+                  {showPlayTranscript ? 'Hide Parent Transcript' : 'Parent Dialogue View'}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1620,10 +1899,14 @@ export function CoachingStudio({
         </section>
       )}
 
-      {/* Two-Zone Adaptive Coaching Workspace */}
+      {/* Morphing Coaching Workspace (Play Desk / Focus Desk / Exam Desk) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Zone: Interactive Stage (7 columns ~ 60%) */}
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6">
+        {/* Left Zone: Interactive Stage (12 cols in Play Desk when parent transcript hidden, else 7 cols) */}
+        <section
+          className={`${
+            deskMode === 'play_desk' && !showPlayTranscript ? 'lg:col-span-12' : 'lg:col-span-7'
+          } bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
             <div className="flex items-center gap-4">
               <ChildAvatar avatarKey="coach" name="Coach Sunny" className="w-16 h-16" />
@@ -1687,12 +1970,17 @@ export function CoachingStudio({
               readingSpeed={child.readingSpeed}
               childName={child.name}
               sessionStarted={sessionStarted}
+              subject={selectedSubject}
+              topic={selectedTopic}
+              levelBand={childLevelBand}
               onStartCoachPractice={handleStartLesson}
             />
           ) : (
             <div className="space-y-5">
               <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100">
-                {lessonImageFailed ? (
+                {lessonMedia.diagramKind ? (
+                  <StemDiagramVisual kind={lessonMedia.diagramKind} />
+                ) : lessonImageFailed ? (
                   <div className="w-full h-full bg-gradient-to-br from-sky-100 via-amber-50 to-emerald-100 flex flex-col items-center justify-center p-6 text-center">
                     <BookOpen className="w-10 h-10 text-sky-700 mb-2" aria-hidden="true" />
                     <div className="font-display text-2xl font-bold text-slate-900">
@@ -1764,6 +2052,125 @@ export function CoachingStudio({
             </div>
           )}
 
+          {/* Interactive Manipulative & STEM Visual Lab */}
+          <InteractiveStageWidget
+            subject={selectedSubject}
+            topic={selectedTopic}
+            levelBand={childLevelBand}
+            onSpeak={speakQuickPrompt}
+            onSubmitObservation={(obsText) => void handleStudentTextOrChoice(obsText)}
+          />
+
+          {/* Exam Desk Tools (Scratchpad, Step Hints, Essay Rubric, Timed Check Toggle) */}
+          {deskMode === 'exam_desk' && (
+            <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  Exam Desk Tools
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowExamHints((h) => !h)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                    <span>{showExamHints ? 'Hide Hints' : 'Step Hints'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowEssayRubric((r) => !r)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Rubric</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !timedCheckEnabled;
+                      setTimedCheckEnabled(next);
+                      setTimerSecondsLeft(next && isMasteryCheck ? 60 : null);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                      timedCheckEnabled
+                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>
+                      {timerSecondsLeft !== null
+                        ? `${timerSecondsLeft}s remaining`
+                        : timedCheckEnabled
+                          ? 'Timed 60s ON'
+                          : 'Untimed Mode'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {showExamHints && activeCurriculumUnit && (
+                <div className="bg-white border border-slate-200 rounded-xl p-3 text-xs text-slate-700 space-y-1">
+                  <div className="font-semibold text-slate-900">Guided Step Strategy:</div>
+                  <ol className="list-decimal pl-4 space-y-0.5">
+                    {activeCurriculumUnit.lessonContent.guidedSteps.map((s, idx) => (
+                      <li key={idx}>{s}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {showEssayRubric && (
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs text-slate-700 space-y-2.5">
+                  <div className="font-semibold text-slate-900">
+                    WAEC / IGCSE / SAT Essay Rubric Feedback (Thesis · Evidence · Rebuttal):
+                  </div>
+                  <p className="text-slate-600">
+                    Draft an intro or argument paragraph below — Coach Sunny will score thesis clarity, textual/numeric evidence, and rebuttal depth without rewriting it for you.
+                  </p>
+                  <textarea
+                    rows={3}
+                    value={essayDraft}
+                    onChange={(e) => setEssayDraft(e.target.value)}
+                    placeholder="Write your thesis and supporting paragraph here..."
+                    className="w-full px-3 py-2 text-xs bg-[#FAFBFD] border border-slate-200 rounded-xl focus:outline-none focus:border-sky-500"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={studioState === 'thinking' || !essayDraft.trim()}
+                      onClick={() => {
+                        const text = essayDraft.trim();
+                        if (!text) return;
+                        void handleStudentTextOrChoice(
+                          `[Essay Rubric Check - Evaluate Thesis, Evidence & Rebuttal]: ${text}`
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 text-white font-semibold cursor-pointer"
+                    >
+                      Get Rubric Coaching
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <textarea
+                rows={2}
+                value={examScratchpad}
+                onChange={(e) => setExamScratchpad(e.target.value)}
+                placeholder="Formula & working scratchpad (supports LaTeX like \\frac{3x}{4} or x^2)..."
+                className="w-full px-3 py-2 text-xs font-mono-num bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-sky-500"
+              />
+              {examScratchpad.trim() && (
+                <div className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm text-slate-900">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-2">Formula preview:</span>
+                  <MathText text={examScratchpad} />
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Interactive Lesson Question & Tappable Answer Cards */}
           <div
             aria-live="polite"
@@ -1796,39 +2203,57 @@ export function CoachingStudio({
 
             <div
               className={`font-display font-bold text-slate-900 leading-snug text-balance ${
-                isHighVisual ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'
+                isHighVisual || deskMode === 'play_desk' ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'
               }`}
             >
-              {stageCard.promptDisplay}
+              <MathText text={stageCard.promptDisplay} />
             </div>
 
             {stageCard.visualHint && (
-              <p className="text-sm text-slate-600 leading-relaxed">{stageCard.visualHint}</p>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                <MathText text={stageCard.visualHint} />
+              </p>
             )}
 
-            {/* Tappable Visual Answer Cards with Individual Read-Aloud */}
+            {/* Tappable Visual Answer Cards (Play Desk shows large emoji/picture tiles) */}
             {stageCard.choices && stageCard.choices.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 {stageCard.choices.map((choice) => (
                   <div
                     key={choice}
-                    className="flex items-stretch rounded-2xl border border-slate-200 bg-[#FAFBFD] hover:border-sky-400 transition-colors overflow-hidden"
+                    className={`flex items-stretch rounded-2xl border transition-colors overflow-hidden ${
+                      deskMode === 'play_desk'
+                        ? 'border-sky-200 bg-sky-50/40 hover:border-sky-400 shadow-xs'
+                        : 'border-slate-200 bg-[#FAFBFD] hover:border-sky-400'
+                    }`}
                   >
                     <button
                       type="button"
                       disabled={studioState === 'thinking'}
                       onClick={() => void handleStudentTextOrChoice(choice)}
-                      className={`flex-1 text-left px-5 py-3.5 font-semibold text-slate-900 hover:bg-sky-50/50 transition-colors cursor-pointer ${
-                        isHighVisual ? 'min-h-[60px] text-lg' : 'min-h-[52px] text-base'
+                      className={`flex-1 text-left px-4 sm:px-5 py-3.5 font-semibold text-slate-900 hover:bg-sky-50/50 transition-colors cursor-pointer inline-flex items-center gap-3 ${
+                        deskMode === 'play_desk' || isHighVisual
+                          ? 'min-h-[68px] text-lg'
+                          : 'min-h-[52px] text-base'
                       }`}
                     >
-                      {choice}
+                      {deskMode === 'play_desk' && (
+                        <span
+                          aria-hidden="true"
+                          className="w-11 h-11 rounded-xl bg-white border border-sky-200 flex items-center justify-center text-2xl shrink-0"
+                        >
+                          {getChoiceVisualCue(choice, selectedSubject, selectedTopic)}
+                        </span>
+                      )}
+                      <span>
+                        <MathText text={choice} />
+                      </span>
                     </button>
                     <button
                       type="button"
                       aria-label={`Hear choice ${choice}`}
                       onClick={() => speakQuickPrompt(choice)}
-                      className="min-w-[48px] px-3 border-l border-slate-200 bg-white hover:bg-sky-50 text-sky-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                      className="min-w-[50px] px-3 border-l border-slate-200 bg-white hover:bg-sky-50 text-sky-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     >
                       <Volume2 className="w-4 h-4" aria-hidden="true" />
                     </button>
@@ -1873,7 +2298,28 @@ export function CoachingStudio({
               </button>
             ) : speechMode === 'patient_turn' ? (
               <>
-                {studioState === 'listening' ? (
+                {deskMode === 'play_desk' ? (
+                  studioState === 'listening' ? (
+                    <button
+                      type="button"
+                      onClick={stopPatientRecording}
+                      className="w-24 h-24 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg ring-4 ring-emerald-200 flex flex-col items-center justify-center gap-1 font-display font-bold text-xs transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Square className="w-7 h-7" aria-hidden="true" />
+                      <span>Done</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={studioState === 'thinking'}
+                      onClick={() => void startPatientRecording()}
+                      className="w-24 h-24 rounded-full bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 disabled:text-slate-400 text-white shadow-lg ring-4 ring-sky-200 flex flex-col items-center justify-center gap-1 font-display font-bold text-xs transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Mic className="w-8 h-8" aria-hidden="true" />
+                      <span>Tap to Talk</span>
+                    </button>
+                  )
+                ) : studioState === 'listening' ? (
                   <button
                     type="button"
                     onClick={stopPatientRecording}
@@ -1960,7 +2406,8 @@ export function CoachingStudio({
           </div>
         </section>
 
-        {/* Right Zone: Conversation Transcript & Backup Input (5 columns ~ 40%) */}
+        {/* Right Zone: Conversation Transcript & Backup Input (hidden in Play Desk unless Parent toggles view) */}
+        {(deskMode !== 'play_desk' || showPlayTranscript) && (
         <section className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-6 flex flex-col justify-between min-h-[520px] max-h-[680px]">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <h3 className="font-display text-base font-semibold text-slate-900">
@@ -2020,7 +2467,7 @@ export function CoachingStudio({
                             : 'bg-sky-600 text-white'
                         }`}
                       >
-                        {msg.text}
+                        <MathText text={msg.text} />
                       </div>
                     </div>
                   );
@@ -2082,7 +2529,32 @@ export function CoachingStudio({
             </button>
           </form>
         </section>
+        )}
       </div>
+
+      {showSnapModal && (
+        <SnapAndCoachModal
+          child={child}
+          defaultSubject={selectedSubject}
+          coachingLanguage={coachingLanguage}
+          curriculumFramework={curriculumFramework}
+          onClose={() => setShowSnapModal(false)}
+          onApplyScanToStudio={handleApplyHomeworkScan}
+        />
+      )}
+
+      {showReadAlongModal && (
+        <ReadAlongCoach
+          child={child}
+          onClose={() => setShowReadAlongModal(false)}
+          onSpeakWord={(word) => speakQuickPrompt(word)}
+          onFluencyComplete={async (wcpm, earnedBadge, accuracyPct, passageTitle) => {
+            if (onFluencyComplete) {
+              await onFluencyComplete(child.id, wcpm, earnedBadge, accuracyPct, passageTitle);
+            }
+          }}
+        />
+      )}
     </main>
   );
 }

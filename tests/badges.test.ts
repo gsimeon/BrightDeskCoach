@@ -50,3 +50,18 @@ test('evaluateNewlyUnlockedBadges unlocks French Explorer and Bilingual Bridge a
   assert.equal(unlockedIds.includes('spanish_explorer'), true);
   assert.equal(unlockedIds.includes('bilingual_bridge'), true);
 });
+
+test('evaluateNewlyUnlockedBadges unlocks Heritage & World Polyglot for Yoruba/Swahili/Mandarin lessons', () => {
+  const withYoruba = evaluateNewlyUnlockedBadges({
+    existingBadgeIds: [],
+    childSessions: [],
+    currentSession: {
+      subject: 'Yoruba Language',
+      coachingLanguage: 'yoruba',
+      turnsInSession: 2,
+      starsInSession: 2,
+    },
+  });
+  assert.equal(withYoruba.some((b) => b.id === 'heritage_polyglot'), true);
+});
+

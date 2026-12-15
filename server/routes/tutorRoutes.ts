@@ -17,6 +17,7 @@ import {
   signMasteryTurnReceipt,
 } from '../services/assessmentService';
 import { checkAndRecordDailyUsage, getDailyUsageSnapshot } from '../usageMonitor';
+import { evaluateReadAlongPassage } from '../services/readAlongService';
 import {
   MAX_TEXT_INPUT_LENGTH,
   MAX_TTS_TEXT_LENGTH,
@@ -24,8 +25,10 @@ import {
   validateAndSanitizeChild,
   validateAudioPayload,
   validateCoachingLanguage,
+  validateCurriculumFramework,
   validateCurriculumUnitContext,
   validateHistory,
+  validateImagePayload,
   validateReadingSpeed,
 } from '../validation';
 
@@ -160,6 +163,7 @@ export function createTutorRouter({
     const subject = sanitizePlainText(body.subject, 60);
     const topic = sanitizePlainText(body.topic, 120);
     const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
+    const curriculumFramework = validateCurriculumFramework(body.curriculumFramework);
     const curriculumUnit = validateCurriculumUnitContext(
       body.curriculumUnit ?? (typeof body.unitId === 'string' ? { id: body.unitId } : null)
     );
@@ -334,6 +338,7 @@ export function createTutorRouter({
         subject,
         topic,
         coachingLanguage,
+        curriculumFramework,
         curriculumUnit,
         isMasteryCheck,
         history,
@@ -635,6 +640,7 @@ export function createTutorRouter({
       const subject = sanitizePlainText(body.subject, 60);
       const topic = sanitizePlainText(body.topic, 120);
       const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
+      const curriculumFramework = validateCurriculumFramework(body.curriculumFramework);
       const curriculumUnit = validateCurriculumUnitContext(
         body.curriculumUnit ?? (typeof body.unitId === 'string' ? { id: body.unitId } : null)
       );
@@ -679,6 +685,7 @@ export function createTutorRouter({
         subject,
         topic,
         coachingLanguage,
+        curriculumFramework,
         curriculumUnit,
         isMasteryCheck,
         history,
@@ -971,6 +978,188 @@ export function createTutorRouter({
         console.warn('Summarize transient upstream notice:', mapped.statusCode);
       } else {
         console.error('Summarize error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
+    }
+  });
+
+  router.post('/homework-scan', authMiddleware, async (req, res) => {
+    if (!ensureConfigured(res)) return;
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
+    const rate = checkRateLimit(`scan:${uid}`, 15, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many homework scans right now. Please wait a moment.' });
+      return;
+    }
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const childId = extractRequestedChildId(body);
+      const imageCheck = validateImagePayload(body.imageBase64, body.mimeType);
+      if (!childId) {
+        res.status(400).json({ error: 'Missing learner identifier.' });
+        return;
+      }
+      if (!imageCheck.ok) {
+        res.status(400).json({ error: imageCheck.error });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
+        return;
+      }
+
+      const child = resolveAuthoritativeChild(access.child, body, uid);
+      if (!child) {
+        res.status(400).json({ error: 'Missing or invalid learner profile.' });
+        return;
+      }
+
+      if (!providers.vision) {
+        res.status(503).json({ error: 'Homework vision scanning is unavailable right now.' });
+        return;
+      }
+
+      const dailyQuota = checkAndRecordDailyUsage(uid, 'text_turn');
+      if (!dailyQuota.allowed) {
+        res.status(429).json({
+          error: `Daily family AI coaching limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
+        });
+        return;
+      }
+
+      const subjectHint = sanitizePlainText(body.subject, 60) || undefined;
+      const questionNote = sanitizePlainText(body.questionNote, 240) || undefined;
+      const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
+      const curriculumFramework = validateCurriculumFramework(body.curriculumFramework);
+
+      const scanResult = await providers.vision.analyzeHomeworkImage({
+        child,
+        imageBase64: imageCheck.imageBase64,
+        mimeType: imageCheck.mimeType,
+        subjectHint,
+        questionNote,
+        coachingLanguage,
+        curriculumFramework,
+      });
+      res.json(scanResult);
+    } catch (error) {
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to analyze homework image.');
+      if (mapped.isTransient) {
+        console.warn('Homework scan transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Homework scan error:', error);
+      }
+      res.status(mapped.statusCode).json({ error: mapped.userMessage });
+    }
+  });
+
+  router.post('/read-along', authMiddleware, async (req, res) => {
+    const authUser = (req as AuthenticatedRequest).authUser!;
+    const uid = authUser.uid;
+    const rate = checkRateLimit(`readalong:${uid}`, 25, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many read-along checks. Please wait briefly.' });
+      return;
+    }
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const childId = extractRequestedChildId(body);
+      const targetText = sanitizePlainText(body.targetText, 1000);
+      const spokenText = sanitizePlainText(body.spokenText, 1000);
+      const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
+      const rawDuration = Number(body.durationSec);
+      const durationSec = Number.isFinite(rawDuration)
+        ? Math.max(1, Math.min(300, rawDuration))
+        : 15;
+
+      if (!childId || !targetText) {
+        res.status(400).json({ error: 'Learner identifier and reading passage are required.' });
+        return;
+      }
+
+      let validatedAudio: { audioBase64: string; mimeType: string } | null = null;
+      if (!spokenText && body.audioBase64 !== undefined) {
+        const audioCheck = validateAudioPayload(body.audioBase64, body.mimeType);
+        if (!audioCheck.ok) {
+          res.status(400).json({ error: audioCheck.error });
+          return;
+        }
+        validatedAudio = {
+          audioBase64: audioCheck.audioBase64,
+          mimeType: audioCheck.mimeType,
+        };
+      }
+
+      if (!spokenText && !validatedAudio) {
+        res.status(400).json({ error: 'Please record yourself reading or type what was read.' });
+        return;
+      }
+
+      const access = await verifyFamilyAccess({
+        uid,
+        idToken: authUser.idToken,
+        childId,
+      });
+      if (!access.allowed) {
+        res.status(access.statusCode ?? 403).json({
+          error: access.reason ?? 'Parental consent and learner verification required.',
+        });
+        return;
+      }
+
+      const child = resolveAuthoritativeChild(access.child, body, uid);
+      if (!child) {
+        res.status(400).json({ error: 'Missing or invalid learner profile.' });
+        return;
+      }
+
+      let resolvedTranscript = spokenText;
+      if (!resolvedTranscript && validatedAudio) {
+        if (!ensureConfigured(res)) return;
+        const dailyQuota = checkAndRecordDailyUsage(uid, 'transcription');
+        if (!dailyQuota.allowed) {
+          res.status(429).json({
+            error: `Daily family transcription limit (${dailyQuota.snapshot.dailyLimit} requests) reached.`,
+          });
+          return;
+        }
+        resolvedTranscript = await providers.transcription.transcribeAudio({
+          audioBase64: validatedAudio.audioBase64,
+          mimeType: validatedAudio.mimeType,
+          childName: child.name,
+          subject: 'Reading Fluency',
+          topic: 'Read Along Practice',
+          coachingLanguage,
+        });
+      }
+
+      const evaluation = evaluateReadAlongPassage({
+        childName: child.name,
+        targetText,
+        spokenTranscript: resolvedTranscript || '',
+        durationSec,
+        coachingLanguage,
+      });
+      res.json(evaluation);
+    } catch (error) {
+      const mapped = resolveUpstreamErrorResponse(error, 'Failed to evaluate reading passage.');
+      if (mapped.isTransient) {
+        console.warn('Read-along transient upstream notice:', mapped.statusCode);
+      } else {
+        console.error('Read-along error:', error);
       }
       res.status(mapped.statusCode).json({ error: mapped.userMessage });
     }

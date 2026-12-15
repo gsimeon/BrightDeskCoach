@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Film,
+  Layers,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -11,7 +14,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { SceneMotionPreset, VideoLessonScene } from '../data/lessonMedia';
-import { CoachingLanguage, ReadingSpeed } from '../types';
+import { WavAudioPlayer } from '../lib/audioEngine';
+import { getAuthIdToken } from '../lib/firebase';
+import { loadCachedSceneAudio, saveCachedSceneAudio } from '../lib/offlinePacks';
+import { CoachingLanguage, LevelBand, ReadingSpeed } from '../types';
+import { InteractiveStageWidget } from './InteractiveStageWidgets';
+import { StemDiagramVisual } from './StemDiagramVisual';
 
 interface LessonVideoPlayerProps {
   title: string;
@@ -20,6 +28,9 @@ interface LessonVideoPlayerProps {
   readingSpeed: ReadingSpeed;
   childName: string;
   sessionStarted: boolean;
+  subject?: string;
+  topic?: string;
+  levelBand?: LevelBand;
   onStartCoachPractice: () => void;
 }
 
@@ -44,6 +55,9 @@ export function LessonVideoPlayer({
   readingSpeed,
   childName,
   sessionStarted,
+  subject,
+  topic,
+  levelBand = 'primary',
   onStartCoachPractice,
 }: LessonVideoPlayerProps) {
   const [sceneIndex, setSceneIndex] = useState(0);
@@ -52,10 +66,24 @@ export function LessonVideoPlayer({
   const [isMuted, setIsMuted] = useState(false);
   const [sceneElapsedMs, setSceneElapsedMs] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
+  const [showHandsOnLab, setShowHandsOnLab] = useState(false);
+
+  // Pause & Point interactive checkpoint state
+  const [activePauseSceneId, setActivePauseSceneId] = useState<string | null>(null);
+  const [answeredPauseIds, setAnsweredPauseIds] = useState<string[]>([]);
+  const [pauseFeedback, setPauseFeedback] = useState<{
+    correct: boolean;
+    message: string;
+  } | null>(null);
+
+  // On-demand + IndexedDB-cached Coach Sunny natural voice playback
+  const [loadingNaturalVoice, setLoadingNaturalVoice] = useState(false);
 
   const isPlayingRef = useRef(false);
   const isMutedRef = useRef(false);
   const speechFinishedRef = useRef(true);
+  const wavPlayerRef = useRef<WavAudioPlayer | null>(null);
+  const naturalAudioCacheRef = useRef<Map<string, string>>(new Map());
   const sceneKey = scenes.map((s) => s.id).join('|');
 
   isPlayingRef.current = isPlaying;
@@ -76,7 +104,15 @@ export function LessonVideoPlayer({
     return Math.min(totalDurationMs, prior + sceneElapsedMs);
   }, [scenes, sceneIndex, sceneElapsedMs, totalDurationMs]);
 
+  useEffect(() => {
+    wavPlayerRef.current = new WavAudioPlayer();
+    return () => {
+      wavPlayerRef.current?.stop();
+    };
+  }, []);
+
   function stopSpeech() {
+    wavPlayerRef.current?.stop();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -87,7 +123,7 @@ export function LessonVideoPlayer({
     speechFinishedRef.current = true;
   }
 
-  function speakSceneNarration(scene: VideoLessonScene) {
+  function speakTextBrowser(text: string) {
     stopSpeech();
     if (
       isMutedRef.current ||
@@ -101,13 +137,19 @@ export function LessonVideoPlayer({
 
     try {
       speechFinishedRef.current = false;
-      const utterance = new SpeechSynthesisUtterance(scene.narration);
+      const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang =
         coachingLanguage === 'french'
           ? 'fr-FR'
           : coachingLanguage === 'spanish'
             ? 'es-ES'
-            : 'en-US';
+            : coachingLanguage === 'mandarin'
+              ? 'zh-CN'
+              : coachingLanguage === 'swahili'
+                ? 'sw-KE'
+                : coachingLanguage === 'arabic'
+                  ? 'ar-SA'
+                  : 'en-US';
       utterance.rate =
         readingSpeed === 'gentle' ? 0.85 : readingSpeed === 'brisk' ? 1.1 : 0.96;
       utterance.onend = () => {
@@ -122,6 +164,81 @@ export function LessonVideoPlayer({
     }
   }
 
+  async function narrateSceneWithCache(scene: VideoLessonScene) {
+    if (isMutedRef.current) {
+      speechFinishedRef.current = true;
+      return;
+    }
+    const cacheKey = `${scene.id}:${readingSpeed}`;
+    const memCached = naturalAudioCacheRef.current.get(cacheKey);
+    if (memCached && wavPlayerRef.current) {
+      speechFinishedRef.current = false;
+      await wavPlayerRef.current.playBase64Wav(memCached);
+      speechFinishedRef.current = true;
+      return;
+    }
+
+    const diskCached = await loadCachedSceneAudio(cacheKey);
+    if (diskCached && wavPlayerRef.current) {
+      naturalAudioCacheRef.current.set(cacheKey, diskCached);
+      speechFinishedRef.current = false;
+      await wavPlayerRef.current.playBase64Wav(diskCached);
+      speechFinishedRef.current = true;
+      return;
+    }
+
+    speakTextBrowser(scene.narration);
+  }
+
+  async function handlePlayNaturalSceneVoice() {
+    if (!currentScene || loadingNaturalVoice) return;
+    stopSpeech();
+    const cacheKey = `${currentScene.id}:${readingSpeed}`;
+    const memCached = naturalAudioCacheRef.current.get(cacheKey);
+    if (memCached && wavPlayerRef.current) {
+      await wavPlayerRef.current.playBase64Wav(memCached);
+      return;
+    }
+    const diskCached = await loadCachedSceneAudio(cacheKey);
+    if (diskCached && wavPlayerRef.current) {
+      naturalAudioCacheRef.current.set(cacheKey, diskCached);
+      await wavPlayerRef.current.playBase64Wav(diskCached);
+      return;
+    }
+
+    setLoadingNaturalVoice(true);
+    try {
+      const idToken = await getAuthIdToken();
+      const res = await fetch('/api/tutor/speak', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          text: currentScene.narration,
+          readingSpeed,
+        }),
+      });
+      if (!res.ok) {
+        speakTextBrowser(currentScene.narration);
+        return;
+      }
+      const data = (await res.json()) as { audioBase64?: string };
+      if (data.audioBase64 && wavPlayerRef.current) {
+        naturalAudioCacheRef.current.set(cacheKey, data.audioBase64);
+        await saveCachedSceneAudio(cacheKey, data.audioBase64);
+        await wavPlayerRef.current.playBase64Wav(data.audioBase64);
+      } else {
+        speakTextBrowser(currentScene.narration);
+      }
+    } catch {
+      speakTextBrowser(currentScene.narration);
+    } finally {
+      setLoadingNaturalVoice(false);
+    }
+  }
+
   // Reset player whenever topic / scene list changes
   useEffect(() => {
     stopSpeech();
@@ -130,6 +247,9 @@ export function LessonVideoPlayer({
     setIsPlaying(false);
     setHasCompleted(false);
     setImgFailed(false);
+    setActivePauseSceneId(null);
+    setAnsweredPauseIds([]);
+    setPauseFeedback(null);
     return () => {
       stopSpeech();
     };
@@ -138,9 +258,9 @@ export function LessonVideoPlayer({
   // Trigger voice narration on scene start when actively playing
   useEffect(() => {
     setImgFailed(false);
-    if (isPlaying && currentScene) {
-      speakSceneNarration(currentScene);
-    } else {
+    if (isPlaying && currentScene && activePauseSceneId !== currentScene.id) {
+      void narrateSceneWithCache(currentScene);
+    } else if (!isPlaying && activePauseSceneId !== currentScene?.id) {
       stopSpeech();
     }
     return () => {
@@ -148,13 +268,26 @@ export function LessonVideoPlayer({
     };
   }, [isPlaying, sceneIndex, currentScene?.id]);
 
-  // Advance scene progress clock while playing
+  // Advance scene progress clock while playing and trigger Pause & Point checkpoints
   useEffect(() => {
     if (!isPlaying || !currentScene) return;
     const tickMs = 100;
     const timer = window.setInterval(() => {
       setSceneElapsedMs((prev) => {
         const next = prev + tickMs;
+
+        if (
+          currentScene.pauseQuestion &&
+          !answeredPauseIds.includes(currentScene.id) &&
+          next >= currentScene.durationMs * 0.72
+        ) {
+          setIsPlaying(false);
+          setActivePauseSceneId(currentScene.id);
+          setPauseFeedback(null);
+          speakTextBrowser(currentScene.pauseQuestion.prompt);
+          return next;
+        }
+
         const durationReady = next >= currentScene.durationMs;
         if (durationReady && (speechFinishedRef.current || next >= currentScene.durationMs + 4000)) {
           if (sceneIndex + 1 < scenes.length) {
@@ -170,7 +303,14 @@ export function LessonVideoPlayer({
     }, tickMs);
 
     return () => window.clearInterval(timer);
-  }, [isPlaying, sceneIndex, scenes.length, currentScene?.id, currentScene?.durationMs]);
+  }, [
+    isPlaying,
+    sceneIndex,
+    scenes.length,
+    currentScene?.id,
+    currentScene?.durationMs,
+    answeredPauseIds,
+  ]);
 
   if (!currentScene) return null;
 
@@ -179,11 +319,42 @@ export function LessonVideoPlayer({
     Math.round((sceneElapsedMs / Math.max(1, currentScene.durationMs)) * 100)
   );
 
+  function handleAnswerPauseQuestion(choice: string) {
+    if (!currentScene?.pauseQuestion) return;
+    const isCorrect =
+      choice.trim().toLowerCase() ===
+      currentScene.pauseQuestion.expectedChoice.trim().toLowerCase();
+
+    if (isCorrect) {
+      setPauseFeedback({
+        correct: true,
+        message: `Spot on, ${childName}! ${currentScene.pauseQuestion.explanation}`,
+      });
+      speakTextBrowser(`Spot on! ${currentScene.pauseQuestion.explanation}`);
+      setAnsweredPauseIds((prev) =>
+        prev.includes(currentScene.id) ? prev : [...prev, currentScene.id]
+      );
+      window.setTimeout(() => {
+        setActivePauseSceneId(null);
+        setPauseFeedback(null);
+        setIsPlaying(true);
+      }, 1400);
+    } else {
+      setPauseFeedback({
+        correct: false,
+        message: `Almost! Hint: ${currentScene.pauseQuestion.explanation}`,
+      });
+      speakTextBrowser(currentScene.pauseQuestion.explanation);
+    }
+  }
+
   function handleTogglePlay() {
+    if (activePauseSceneId) return;
     if (hasCompleted) {
       setSceneIndex(0);
       setSceneElapsedMs(0);
       setHasCompleted(false);
+      setAnsweredPauseIds([]);
       setIsPlaying(true);
       return;
     }
@@ -192,6 +363,8 @@ export function LessonVideoPlayer({
 
   function handleJumpToScene(idx: number) {
     const bounded = Math.max(0, Math.min(scenes.length - 1, idx));
+    setActivePauseSceneId(null);
+    setPauseFeedback(null);
     setHasCompleted(false);
     setSceneIndex(bounded);
     setSceneElapsedMs(0);
@@ -204,15 +377,22 @@ export function LessonVideoPlayer({
     if (nextMuted) {
       stopSpeech();
     } else if (isPlayingRef.current && currentScene) {
-      speakSceneNarration(currentScene);
+      void narrateSceneWithCache(currentScene);
     }
   }
 
+  const pauseOverlayActive =
+    activePauseSceneId === currentScene.id && Boolean(currentScene.pauseQuestion);
+
   return (
     <div className="space-y-4">
-      {/* 16:9 Animated Storyboard Video Viewport */}
+      {/* 16:9 Animated Storyboard or STEM Diagram Video Viewport */}
       <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 select-none">
-        {imgFailed ? (
+        {currentScene.diagramKind ? (
+          <div className="w-full h-full pt-12 pb-20 px-4 bg-slate-950 flex items-center justify-center">
+            <StemDiagramVisual kind={currentScene.diagramKind} compact />
+          </div>
+        ) : imgFailed ? (
           <div className="w-full h-full bg-gradient-to-br from-sky-900 via-slate-900 to-amber-900 flex flex-col items-center justify-center p-6 text-center text-white">
             <Film className="w-10 h-10 text-sky-300 mb-3" aria-hidden="true" />
             <div className="font-display text-2xl font-bold">{currentScene.focusLabel}</div>
@@ -234,7 +414,7 @@ export function LessonVideoPlayer({
         )}
 
         {/* Top Bar Scrim + Quiet Metadata */}
-        <div className="absolute inset-x-0 top-0 p-4 bg-gradient-to-b from-slate-950/75 via-slate-950/30 to-transparent flex items-center justify-between gap-4">
+        <div className="absolute inset-x-0 top-0 p-4 bg-gradient-to-b from-slate-950/75 via-slate-950/30 to-transparent flex items-center justify-between gap-3">
           <div className="text-xs font-medium text-white/95 flex items-center gap-2 min-w-0">
             <Film className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
             <span className="truncate font-semibold">{title}</span>
@@ -244,23 +424,89 @@ export function LessonVideoPlayer({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleToggleMute}
-            aria-label={isMuted ? 'Unmute video voiceover' : 'Mute video voiceover'}
-            className="min-w-[44px] min-h-[44px] px-3 rounded-xl bg-slate-950/65 hover:bg-slate-950/85 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
-          >
-            {isMuted ? (
-              <VolumeX className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <Volume2 className="w-4 h-4" aria-hidden="true" />
-            )}
-            <span>{isMuted ? 'Muted' : 'Voice On'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={loadingNaturalVoice}
+              onClick={() => void handlePlayNaturalSceneVoice()}
+              className="min-h-[38px] px-3 rounded-xl bg-sky-600/85 hover:bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {loadingNaturalVoice ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Coach Voice</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={isMuted ? 'Unmute video voiceover' : 'Mute video voiceover'}
+              className="min-w-[44px] min-h-[38px] px-3 rounded-xl bg-slate-950/65 hover:bg-slate-950/85 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {isMuted ? (
+                <VolumeX className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>{isMuted ? 'Muted' : 'Voice On'}</span>
+            </button>
+          </div>
         </div>
 
-        {/* Center Tap-to-Play Overlay When Paused */}
-        {!isPlaying && (
+        {/* Interactive Pause & Point Checkpoint Overlay */}
+        {pauseOverlayActive && currentScene.pauseQuestion && (
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 z-20">
+            <div className="bg-white rounded-2xl p-5 max-w-md w-full space-y-4 text-slate-900 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-sky-700">
+                  Pause &amp; Point Check
+                </span>
+                <button
+                  type="button"
+                  onClick={() => speakTextBrowser(currentScene.pauseQuestion!.prompt)}
+                  className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Hear Question</span>
+                </button>
+              </div>
+              <p className="font-display font-bold text-lg text-slate-900 leading-snug">
+                {currentScene.pauseQuestion.prompt}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {currentScene.pauseQuestion.choices.map((choice) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    onClick={() => handleAnswerPauseQuestion(choice)}
+                    className="min-h-[48px] px-3 py-2 rounded-xl border border-slate-200 bg-[#FAFBFD] hover:border-sky-500 hover:bg-sky-50 font-semibold text-sm text-slate-900 transition-colors cursor-pointer"
+                  >
+                    {choice}
+                  </button>
+                ))}
+              </div>
+              {pauseFeedback && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+                    pauseFeedback.correct
+                      ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-900 border border-amber-200'
+                  }`}
+                >
+                  {pauseFeedback.correct && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
+                  <span>{pauseFeedback.message}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Center Tap-to-Play Overlay When Paused (and not inside Pause & Point check) */}
+        {!isPlaying && !pauseOverlayActive && (
           <div className="absolute inset-0 flex items-center justify-center bg-slate-950/25">
             <button
               type="button"
@@ -287,14 +533,16 @@ export function LessonVideoPlayer({
         )}
 
         {/* Measured Bottom Contrast Scrim + Large Read-Along Write-Up */}
-        <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent text-white space-y-1.5">
-          <div className="text-xs font-semibold text-sky-300 tracking-wide">
-            {currentScene.title} <span aria-hidden="true">·</span> {currentScene.focusLabel}
+        {!pauseOverlayActive && (
+          <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent text-white space-y-1.5">
+            <div className="text-xs font-semibold text-sky-300 tracking-wide">
+              {currentScene.title} <span aria-hidden="true">·</span> {currentScene.focusLabel}
+            </div>
+            <p className="font-display text-lg sm:text-xl font-bold leading-snug text-white max-w-2xl text-balance">
+              {currentScene.caption}
+            </p>
           </div>
-          <p className="font-display text-lg sm:text-xl font-bold leading-snug text-white max-w-2xl text-balance">
-            {currentScene.caption}
-          </p>
-        </div>
+        )}
       </div>
 
       {/* Video Transport & Clickable Scene Timeline */}
@@ -334,9 +582,9 @@ export function LessonVideoPlayer({
           })}
         </div>
 
-        {/* Play / Pause / Skip / Ready Action Row */}
+        {/* Play / Pause / Skip / Hands-On Lab / Ready Action Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleTogglePlay}
@@ -380,21 +628,50 @@ export function LessonVideoPlayer({
             </span>
           </div>
 
-          {!sessionStarted && (
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeech();
-                setIsPlaying(false);
-                onStartCoachPractice();
-              }}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
-              <span>Practice with {childName}</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {subject && topic && (
+              <button
+                type="button"
+                onClick={() => setShowHandsOnLab((prev) => !prev)}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showHandsOnLab
+                    ? 'bg-sky-50 border-sky-300 text-sky-900'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{showHandsOnLab ? 'Hide Lab' : 'Hands-On Lab'}</span>
+              </button>
+            )}
+
+            {!sessionStarted && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeech();
+                  setIsPlaying(false);
+                  onStartCoachPractice();
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>Practice with {childName}</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {showHandsOnLab && subject && topic && (
+          <div className="pt-1">
+            <InteractiveStageWidget
+              subject={subject}
+              topic={topic}
+              levelBand={levelBand}
+              compact
+              onSpeak={speakTextBrowser}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { CURRICULUM_CATALOG } from '../src/data/curriculumCatalog';
 import {
   ChildProfile,
   CoachingLanguage,
+  CurriculumFramework,
   ReadingSpeed,
   SpeechMode,
   TutorTurnMessage,
@@ -9,9 +10,29 @@ import {
 } from '../src/types';
 
 export const MAX_AUDIO_BASE64_LENGTH = 4_000_000; // ~3 MB binary audio
+export const MAX_IMAGE_BASE64_LENGTH = 4_000_000; // ~3 MB JPEG/PNG/WebP
 export const MAX_TEXT_INPUT_LENGTH = 500;
 export const MAX_TTS_TEXT_LENGTH = 1000;
 export const MAX_WS_AUDIO_FRAME_LENGTH = 64_000;
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+]);
+
+const VALID_LANGUAGES = new Set<CoachingLanguage>([
+  'english',
+  'french',
+  'spanish',
+  'yoruba',
+  'igbo',
+  'hausa',
+  'swahili',
+  'mandarin',
+  'arabic',
+]);
 
 const ALLOWED_AUDIO_MIME_TYPES = new Set([
   'audio/webm',
@@ -35,10 +56,17 @@ export function sanitizePlainText(value: unknown, maxLength: number): string {
 }
 
 export function validateCoachingLanguage(value: unknown): CoachingLanguage {
-  if (value === 'french' || value === 'spanish' || value === 'english') {
-    return value;
+  if (typeof value === 'string' && VALID_LANGUAGES.has(value as CoachingLanguage)) {
+    return value as CoachingLanguage;
   }
   return 'english';
+}
+
+export function validateCurriculumFramework(value: unknown): CurriculumFramework {
+  if (value === 'nerdc' || value === 'uk' || value === 'us' || value === 'ib') {
+    return value;
+  }
+  return 'nerdc';
 }
 
 export function validateReadingSpeed(value: unknown): ReadingSpeed {
@@ -152,6 +180,31 @@ export function validateAudioPayload(
     };
   }
   return { ok: true, audioBase64, mimeType: cleanMime };
+}
+
+export function validateImagePayload(
+  imageBase64: unknown,
+  mimeType: unknown
+): { ok: true; imageBase64: string; mimeType: string } | { ok: false; error: string } {
+  if (typeof imageBase64 !== 'string' || typeof mimeType !== 'string') {
+    return { ok: false, error: 'Please select or capture a clear worksheet photo first.' };
+  }
+  const cleanMime = mimeType.split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(cleanMime)) {
+    return { ok: false, error: 'Unsupported image format. Please use JPEG, PNG, or WebP.' };
+  }
+  const stripped = imageBase64.replace(/^data:[^;]+;base64,/, '').trim();
+  if (stripped.length === 0 || stripped.length > MAX_IMAGE_BASE64_LENGTH) {
+    return {
+      ok: false,
+      error: 'Photo exceeds the maximum allowed size (3 MB).',
+    };
+  }
+  return {
+    ok: true,
+    imageBase64: stripped,
+    mimeType: cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime,
+  };
 }
 
 export function validateCurriculumUnitContext(

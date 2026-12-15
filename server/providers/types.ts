@@ -1,6 +1,8 @@
 import {
   ChildProfile,
   CoachingLanguage,
+  CurriculumFramework,
+  HomeworkScanResponse,
   LevelBand,
   ReadingSpeed,
   SessionSummaryResponse,
@@ -22,6 +24,7 @@ export interface TutorTurnRequestParams {
   subject: string;
   topic: string;
   coachingLanguage: CoachingLanguage;
+  curriculumFramework?: CurriculumFramework;
   curriculumUnit?: CurriculumUnitContext | null;
   isMasteryCheck: boolean;
   history: TutorTurnMessage[];
@@ -91,10 +94,23 @@ export interface LiveVoiceProvider {
   }) => Promise<LiveVoiceSessionHandle>;
 }
 
+export interface HomeworkVisionProvider {
+  analyzeHomeworkImage: (params: {
+    imageBase64: string;
+    mimeType: string;
+    child: ChildProfile;
+    subjectHint?: string;
+    questionNote?: string;
+    coachingLanguage?: CoachingLanguage;
+    curriculumFramework?: CurriculumFramework;
+  }) => Promise<HomeworkScanResponse>;
+}
+
 export interface TutorProviderBundle {
   isConfigured: () => boolean;
   text: TutorTextProvider;
   transcription: TranscriptionProvider;
   speech: SpeechSynthesisProvider;
   live: LiveVoiceProvider;
+  vision?: HomeworkVisionProvider;
 }

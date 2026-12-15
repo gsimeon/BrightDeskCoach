@@ -327,11 +327,44 @@ export const SUBJECT_TOPICS_BY_CHILD: Record<string, SubjectSuggestion[]> = {
   ],
 };
 
+export const EXTRA_LANGUAGE_SUGGESTIONS: SubjectSuggestion[] = [
+  {
+    subject: 'Yoruba Language',
+    topics: ['Ẹ kú àárọ̀! Yorùbá Greetings & Counting'],
+  },
+  {
+    subject: 'Igbo Language',
+    topics: ['Ụtụtụ ọma! Igbo Greetings & Polite Words'],
+  },
+  {
+    subject: 'Hausa Language',
+    topics: ['Ina kwana! Hausa Greetings & Numbers'],
+  },
+  {
+    subject: 'Swahili Language',
+    topics: ['Habari! Swahili Greetings & Counting'],
+  },
+  {
+    subject: 'Mandarin Language',
+    topics: ['Nǐ hǎo! Mandarin Greetings & Numbers'],
+  },
+  {
+    subject: 'Arabic Language',
+    topics: ['Marḥaban! Arabic Greetings & Counting'],
+  },
+];
+
 export function getSubjectSuggestionsForChild(
   child: Pick<ChildProfile, 'id' | 'primaryLevel' | 'gradeLevel' | 'age'>
 ): SubjectSuggestion[] {
+  const appendExtraLanguages = (base: SubjectSuggestion[]): SubjectSuggestion[] => {
+    const existingSubjects = new Set(base.map((b) => b.subject));
+    const extras = EXTRA_LANGUAGE_SUGGESTIONS.filter((e) => !existingSubjects.has(e.subject));
+    return [...base, ...extras];
+  };
+
   if (SUBJECT_TOPICS_BY_CHILD[child.id]) {
-    return SUBJECT_TOPICS_BY_CHILD[child.id];
+    return appendExtraLanguages(SUBJECT_TOPICS_BY_CHILD[child.id]);
   }
 
   const band = inferLevelBandFromChild(child);
@@ -356,7 +389,9 @@ export function getSubjectSuggestionsForChild(
     suggestions.push({ subject, topics });
   }
 
-  return suggestions.length > 0 ? suggestions : SUBJECT_TOPICS_BY_CHILD.demo_primary1;
+  return suggestions.length > 0
+    ? appendExtraLanguages(suggestions)
+    : appendExtraLanguages(SUBJECT_TOPICS_BY_CHILD.demo_primary1);
 }
 
 export function formatClassLevel(

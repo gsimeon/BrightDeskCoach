@@ -2,10 +2,10 @@
 
 ## 1. Data Invariants
 1. **Family Ownership**: Every `/families/{familyId}` document belongs strictly to `request.auth.uid == familyId` with `request.auth.token.email_verified == true`. No user can read, list, or mutate another family's PII (`email`, `displayName`) or child records.
-2. **Child Profile Integrity**: A `ChildProfile` under `/families/{familyId}/children/{childId}` cannot exist without a valid parent `/families/{familyId}` document, must match `ownerId == request.auth.uid`, and must strictly satisfy field types, bounded array length (`favoriteSubjects.size() <= 8`), and string length limits.
+2. **Child Profile Integrity**: A `ChildProfile` under `/families/{familyId}/children/{childId}` cannot exist without a valid parent `/families/{familyId}` document, must match `ownerId == request.auth.uid`, and must strictly satisfy field types, bounded array lengths (`favoriteSubjects.size() <= 8`, `assignedTopics.size() <= 5`, `earnedBadges.size() <= 20`), numeric bounds (`streakDays <= 3650`, `streakFreezeRemaining <= 5`, `recentFluencyWcpm <= 400`), and string length limits.
 3. **Immutable Audit Trail**: `ownerId` and `createdAt` are immutable across updates; `createdAt` and `updatedAt` must equal `request.time`.
 4. **Session Immutability**: `CoachingSession` records require an existing parent family AND an existing referenced `childId` under that family, and cannot be tampered with once written (`allow update: if false`).
-5. **Action-Partitioned Updates**: Child profile updates are partitioned into explicit actions (`ParentTuningUpdate` vs `SessionProgressUpdate`) validated via `affectedKeys().hasOnly(...)` inside `isValidChildProfile(incoming())`.
+5. **Action-Partitioned Updates**: Child profile updates are partitioned into explicit actions (`ParentTuningUpdate`, `SessionProgressUpdate`, `AssignedTopicsUpdate`, `FluencyProgressUpdate`) validated via `affectedKeys().hasOnly(...)` inside `isValidChildProfile(incoming())`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. Unauthenticated read on `/families/{uid}` -> `PERMISSION_DENIED`

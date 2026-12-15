@@ -33,12 +33,15 @@ import {
   deleteChildSessionsPaginated,
 } from './firebasePagination';
 import { DEMO_CHILDREN_SEED, getSubjectSuggestionsForChild } from '../data/curriculum';
+import { computeKindStreakUpdate } from '../data/curriculumCatalog';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
+  FluencyHistoryEntry,
   LevelBand,
   MasteryStatus,
   ReadingSpeed,
@@ -228,6 +231,7 @@ export async function ensureFamilyAndStarterChildren(
       displayName: clampStr(user.displayName || 'Family Learning Studio', 80, 'Family Studio'),
       email: clampStr(user.email || 'parent@example.com', 160, 'parent@example.com'),
       curriculumLabelMode: 'dual',
+      curriculumFramework: 'nerdc',
       seededStarterProfiles: false,
     };
     try {
@@ -241,7 +245,17 @@ export async function ensureFamilyAndStarterChildren(
     }
     familyData = newFamily;
   } else {
-    familyData = familySnap.data() as FamilyProfile;
+    const rawFam = familySnap.data() as FamilyProfile;
+    const curriculumFramework: CurriculumFramework =
+      rawFam.curriculumFramework === 'uk' ||
+      rawFam.curriculumFramework === 'us' ||
+      rawFam.curriculumFramework === 'ib'
+        ? rawFam.curriculumFramework
+        : 'nerdc';
+    familyData = {
+      ...rawFam,
+      curriculumFramework,
+    };
   }
 
   const childrenCollectionPath = `families/${uid}/children`;
@@ -315,6 +329,38 @@ export async function ensureFamilyAndStarterChildren(
         earnedBadges: Array.isArray(raw.earnedBadges)
           ? raw.earnedBadges.map((b) => String(b))
           : [],
+        assignedTopics: Array.isArray(raw.assignedTopics)
+          ? raw.assignedTopics.map((t) => String(t)).filter(Boolean).slice(0, 5)
+          : [],
+        streakDays:
+          typeof raw.streakDays === 'number' && Number.isFinite(raw.streakDays)
+            ? raw.streakDays
+            : 0,
+        streakFreezeRemaining:
+          typeof raw.streakFreezeRemaining === 'number' && Number.isFinite(raw.streakFreezeRemaining)
+            ? raw.streakFreezeRemaining
+            : 2,
+        ...(typeof raw.lastPracticeDateIso === 'string' && raw.lastPracticeDateIso
+          ? { lastPracticeDateIso: raw.lastPracticeDateIso }
+          : {}),
+        ...(typeof raw.recentFluencyWcpm === 'number' && Number.isFinite(raw.recentFluencyWcpm)
+          ? { recentFluencyWcpm: raw.recentFluencyWcpm }
+          : {}),
+        ...(Array.isArray(raw.recentFluencyHistory)
+          ? {
+              recentFluencyHistory: raw.recentFluencyHistory
+                .filter(
+                  (e): e is FluencyHistoryEntry =>
+                    Boolean(e) &&
+                    typeof e === 'object' &&
+                    typeof (e as FluencyHistoryEntry).wcpm === 'number' &&
+                    typeof (e as FluencyHistoryEntry).accuracyPct === 'number' &&
+                    typeof (e as FluencyHistoryEntry).passageTitle === 'string' &&
+                    typeof (e as FluencyHistoryEntry).recordedAtIso === 'string'
+                )
+                .slice(-12),
+            }
+          : {}),
         sortOrder:
           typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder)
             ? raw.sortOrder
@@ -500,7 +546,15 @@ export async function loadFamilySessions(uid: string): Promise<CoachingSession[]
       const createdAtIso = rawTs?.toDate ? rawTs.toDate().toISOString() : new Date().toISOString();
       const rawLang = data.coachingLanguage;
       const coachingLanguage: CoachingLanguage | undefined =
-        rawLang === 'english' || rawLang === 'french' || rawLang === 'spanish'
+        rawLang === 'english' ||
+        rawLang === 'french' ||
+        rawLang === 'spanish' ||
+        rawLang === 'yoruba' ||
+        rawLang === 'igbo' ||
+        rawLang === 'hausa' ||
+        rawLang === 'swahili' ||
+        rawLang === 'mandarin' ||
+        rawLang === 'arabic'
           ? rawLang
           : undefined;
       const rawBand = data.levelBand;
@@ -569,15 +623,20 @@ export async function loadFamilySessions(uid: string): Promise<CoachingSession[]
 export async function updateFamilyCurriculumMode(
   uid: string,
   displayName: string,
-  curriculumLabelMode: CurriculumLabelMode
+  curriculumLabelMode: CurriculumLabelMode,
+  curriculumFramework?: CurriculumFramework
 ): Promise<void> {
   const path = `families/${uid}`;
   try {
-    await updateDoc(doc(db, 'families', uid), {
+    const payload: Record<string, unknown> = {
       displayName: clampStr(displayName, 80, 'Family Studio'),
       curriculumLabelMode,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (curriculumFramework) {
+      payload.curriculumFramework = curriculumFramework;
+    }
+    await updateDoc(doc(db, 'families', uid), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -782,6 +841,66 @@ export async function awardChildBadges(
   }
 }
 
+export async function updateChildAssignedTopics(
+  uid: string,
+  childId: string,
+  assignedTopics: string[]
+): Promise<string[]> {
+  const cleanChildId = sanitizeId(childId);
+  const path = `families/${uid}/children/${cleanChildId}`;
+  const cleanTopics = Array.from(
+    new Set(
+      assignedTopics
+        .map((t) => clampStr(t, 140, ''))
+        .filter((t) => t.length >= 3)
+    )
+  ).slice(0, 5);
+
+  try {
+    await updateDoc(doc(db, 'families', uid, 'children', cleanChildId), {
+      assignedTopics: cleanTopics,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanTopics;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateChildFluencyProgress(
+  uid: string,
+  childId: string,
+  wcpm: number,
+  earnedBadges?: string[],
+  nextHistory?: FluencyHistoryEntry[]
+): Promise<void> {
+  const cleanChildId = sanitizeId(childId);
+  const path = `families/${uid}/children/${cleanChildId}`;
+  const safeWcpm = Math.min(400, Math.max(0, Math.round(wcpm)));
+  const payload: Record<string, unknown> = {
+    recentFluencyWcpm: safeWcpm,
+    updatedAt: serverTimestamp(),
+  };
+  if (nextHistory) {
+    payload.recentFluencyHistory = nextHistory.slice(-12).map((item) => ({
+      wcpm: Math.min(400, Math.max(0, Math.round(item.wcpm))),
+      accuracyPct: Math.min(100, Math.max(0, Math.round(item.accuracyPct))),
+      passageTitle: clampStr(item.passageTitle, 100, 'Read-Along Passage'),
+      recordedAtIso: clampStr(item.recordedAtIso, 40, new Date().toISOString()),
+    }));
+  }
+  if (earnedBadges) {
+    payload.earnedBadges = Array.from(
+      new Set(earnedBadges.map((b) => clampStr(b, 40, '')).filter(Boolean))
+    ).slice(0, 20);
+  }
+  try {
+    await updateDoc(doc(db, 'families', uid, 'children', cleanChildId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function saveCompletedCoachingSession(params: {
   uid: string;
   child: ChildProfile;
@@ -884,10 +1003,15 @@ export async function saveCompletedCoachingSession(params: {
     sessionPayload.masteryAttestation = clampStr(masteryAttestation, 160, '');
   }
 
+  const streakUpdate = computeKindStreakUpdate(child);
+
   const childUpdatePayload: Record<string, unknown> = {
     lastTopicSummary: clampStr(`${topic}: ${safeSummary}`, 400, safeSummary),
     starsEarned: Math.min(100000, child.starsEarned + safeStars),
     sessionsCompleted: Math.min(100000, child.sessionsCompleted + 1),
+    streakDays: Math.min(3650, streakUpdate.streakDays),
+    streakFreezeRemaining: Math.min(5, streakUpdate.streakFreezeRemaining),
+    lastPracticeDateIso: clampStr(streakUpdate.lastPracticeDateIso, 20, ''),
     updatedAt: serverTimestamp(),
   };
 

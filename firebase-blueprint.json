@@ -30,6 +30,11 @@
           "enum": ["dual", "primary", "grade"],
           "description": "Controls whether Primary, Grade, or both labels appear together."
         },
+        "curriculumFramework": {
+          "type": "string",
+          "enum": ["nerdc", "uk", "us", "ib"],
+          "description": "Curriculum standard alignment lens chosen by the family."
+        },
         "seededStarterProfiles": {
           "type": "boolean",
           "description": "Indicates starter sibling profiles have been initialized."
@@ -150,6 +155,30 @@
           "type": "array",
           "description": "Milestone badge IDs earned by the child."
         },
+        "assignedTopics": {
+          "type": "array",
+          "description": "Up to 5 parent-assigned priority topics for today's study playlist."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Consecutive gentle practice streak count."
+        },
+        "streakFreezeRemaining": {
+          "type": "integer",
+          "description": "Remaining rest-day shield tokens protecting the child's streak."
+        },
+        "lastPracticeDateIso": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "recentFluencyWcpm": {
+          "type": "integer",
+          "description": "Latest Read-Along words correct per minute score."
+        },
+        "recentFluencyHistory": {
+          "type": "array",
+          "description": "Up to 12 timestamped Read-Along WCPM and phonics accuracy entries for progress charts."
+        },
         "sortOrder": {
           "type": "integer"
         },
@@ -218,7 +247,7 @@
         },
         "coachingLanguage": {
           "type": "string",
-          "enum": ["english", "french", "spanish"]
+          "enum": ["english", "french", "spanish", "yoruba", "igbo", "hausa", "swahili", "mandarin", "arabic"]
         },
         "mode": {
           "type": "string",

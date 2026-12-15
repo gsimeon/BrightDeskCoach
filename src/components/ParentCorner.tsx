@@ -6,6 +6,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Printer,
   Save,
   ShieldCheck,
   Star,
@@ -14,11 +15,16 @@ import {
 import { BADGE_CATALOG } from '../data/badges';
 import { formatClassLevel } from '../data/curriculum';
 import {
+  CURRICULUM_CATALOG,
   CURRICULUM_CATALOG_VERSION,
+  CURRICULUM_FRAMEWORK_OPTIONS,
   CURRICULUM_SOURCE,
   LEVEL_PRESET_OPTIONS,
   computeChildMasteryProgress,
   computeThreeTierProgress,
+  decodeAssignedTopicEntry,
+  encodeAssignedTopicEntry,
+  formatFrameworkReference,
   getRecommendedNextUnits,
   inferLevelBandFromChild,
 } from '../data/curriculumCatalog';
@@ -27,9 +33,11 @@ import {
   reauthenticateParentWithGoogle,
   verifyParentPin,
 } from '../lib/firebase';
+import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
 import {
   ChildProfile,
   CoachingSession,
+  CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
   ReadingSpeed,
@@ -43,8 +51,13 @@ interface ParentCornerProps {
   family: FamilyProfile;
   childrenList: ChildProfile[];
   sessions: CoachingSession[];
-  onSaveFamilyPrefs: (displayName: string, mode: CurriculumLabelMode) => Promise<void>;
+  onSaveFamilyPrefs: (
+    displayName: string,
+    mode: CurriculumLabelMode,
+    curriculumFramework?: CurriculumFramework
+  ) => Promise<void>;
   onSaveChildTuning: (updatedChild: ChildProfile) => Promise<void>;
+  onAssignChildTopics?: (childId: string, assignedTopics: string[]) => Promise<void>;
   onAcceptConsent: () => Promise<void>;
   onWithdrawConsent: () => Promise<void>;
   onSaveParentPinHash: (pinHash: string) => Promise<void>;
@@ -61,6 +74,7 @@ export function ParentCorner({
   sessions,
   onSaveFamilyPrefs,
   onSaveChildTuning,
+  onAssignChildTopics,
   onAcceptConsent,
   onWithdrawConsent,
   onSaveParentPinHash,
@@ -79,8 +93,17 @@ export function ParentCorner({
   const [labelModeDraft, setLabelModeDraft] = useState<CurriculumLabelMode>(
     family.curriculumLabelMode
   );
+  const [frameworkDraft, setFrameworkDraft] = useState<CurriculumFramework>(
+    family.curriculumFramework ?? 'nerdc'
+  );
   const [savingFamily, setSavingFamily] = useState(false);
   const [familySavedFlag, setFamilySavedFlag] = useState(false);
+  const [savingAssignUnitId, setSavingAssignUnitId] = useState<string | null>(null);
+  const [assignNotice, setAssignNotice] = useState<string | null>(null);
+  const [customHomeworkSubject, setCustomHomeworkSubject] = useState('');
+  const [customHomeworkTopic, setCustomHomeworkTopic] = useState('');
+  const [downloadingTravelPack, setDownloadingTravelPack] = useState(false);
+  const [travelPackNote, setTravelPackNote] = useState<string | null>(null);
 
   const [newPinDraft, setNewPinDraft] = useState('');
   const [savingPin, setSavingPin] = useState(false);
@@ -319,10 +342,45 @@ export function ParentCorner({
     setSavingFamily(true);
     setFamilySavedFlag(false);
     try {
-      await onSaveFamilyPrefs(familyNameDraft, labelModeDraft);
+      await onSaveFamilyPrefs(familyNameDraft, labelModeDraft, frameworkDraft);
       setFamilySavedFlag(true);
     } finally {
       setSavingFamily(false);
+    }
+  }
+
+  async function handleToggleAssignUnit(
+    child: ChildProfile,
+    entry: string,
+    unitId: string,
+    alreadyAssigned: boolean
+  ) {
+    if (!onAssignChildTopics) return;
+    setSavingAssignUnitId(unitId);
+    setAssignNotice(null);
+    const existing = child.assignedTopics ?? [];
+    let next: string[];
+    if (alreadyAssigned) {
+      next = existing.filter((item) => {
+        const decoded = decodeAssignedTopicEntry(item);
+        return decoded?.unitId !== unitId && item !== entry;
+      });
+    } else {
+      if (existing.length >= 5) {
+        setAssignNotice('Up to 5 topics can be assigned at once. Remove one to add another.');
+        setSavingAssignUnitId(null);
+        return;
+      }
+      next = [...existing, entry];
+    }
+    try {
+      await onAssignChildTopics(child.id, next);
+    } catch (err) {
+      setAssignNotice(
+        err instanceof Error ? err.message : 'Unable to update Today’s Plan assignment.'
+      );
+    } finally {
+      setSavingAssignUnitId(null);
     }
   }
 
@@ -410,9 +468,24 @@ export function ParentCorner({
   }
 
   const childSessions = sessions.filter((s) => s.childId === activeChild?.id);
+  const activeProgressList = activeChild
+    ? computeChildMasteryProgress(activeChild, sessions)
+    : [];
+  const activeFrameworkOpt =
+    CURRICULUM_FRAMEWORK_OPTIONS.find((f) => f.id === frameworkDraft) ??
+    CURRICULUM_FRAMEWORK_OPTIONS[0];
+
+  const firstAssignedDecoded = activeChild?.assignedTopics?.[0]
+    ? decodeAssignedTopicEntry(activeChild.assignedTopics[0])
+    : null;
+  const printableUnit =
+    (firstAssignedDecoded?.unitId
+      ? CURRICULUM_CATALOG.find((u) => u.id === firstAssignedDecoded.unitId)
+      : undefined) ?? activeProgressList[0]?.unit;
 
   return (
     <main className="max-w-7xl mx-auto px-6 py-10 space-y-8">
+      <div className="no-print space-y-8">
       {/* Family Settings */}
       <section className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6">
         <div className="space-y-1">
@@ -420,8 +493,8 @@ export function ParentCorner({
             Parent Corner &amp; Coaching Controls
           </h1>
           <p className="text-sm text-slate-600">
-            Customize class labels, monitor lesson progress, and tune Coach Sunny&apos;s pacing for
-            each child.
+            Customize global curriculum standards, class labels, monitor lesson progress, and
+            tune Coach Sunny&apos;s pacing for each child.
           </p>
         </div>
 
@@ -429,7 +502,7 @@ export function ParentCorner({
           onSubmit={handleFamilySubmit}
           className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end pt-4 border-t border-slate-100"
         >
-          <div className="md:col-span-5 space-y-1.5">
+          <div className="md:col-span-4 space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
               Family Studio Name
             </label>
@@ -442,7 +515,7 @@ export function ParentCorner({
             />
           </div>
 
-          <div className="md:col-span-4 space-y-1.5">
+          <div className="md:col-span-3 space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
               Class Label Display
             </label>
@@ -457,7 +530,24 @@ export function ParentCorner({
             </select>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-3 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Global Curriculum Alignment
+            </label>
+            <select
+              value={frameworkDraft}
+              onChange={(e) => setFrameworkDraft(e.target.value as CurriculumFramework)}
+              className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+            >
+              {CURRICULUM_FRAMEWORK_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
             <button
               type="submit"
               disabled={savingFamily}
@@ -827,48 +917,135 @@ export function ParentCorner({
               </div>
             </section>
 
-            {/* Three-Tier Learning Summary: Participation vs Understanding vs Mastery */}
+            {/* Weekly Family Digest & Printable Practice Sheet */}
             {(() => {
               const tier = computeThreeTierProgress(activeChild, sessions);
+              const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+              const weeklySessions = childSessions.filter((s) => {
+                const parsed = s.createdAtIso ? Date.parse(s.createdAtIso) : NaN;
+                return Number.isFinite(parsed) && parsed >= sevenDaysAgo;
+              });
+              const weeklyStars = weeklySessions.reduce(
+                (sum, s) => sum + (s.effortStars ?? s.starsAwarded ?? 0),
+                0
+              );
+
               return (
-                <section
-                  aria-label="Three-tier progress summary"
-                  className="grid grid-cols-1 md:grid-cols-3 gap-4"
-                >
-                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      1 · Participation
+                <>
+                  <section
+                    aria-label="Weekly family digest"
+                    className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-sky-700">
+                        Weekly Family Digest <span aria-hidden="true">·</span> {activeFrameworkOpt.shortLabel}
+                      </div>
+                      <h3 className="font-display text-lg font-bold text-slate-900">
+                        {activeChild.name}&apos;s 7-Day Learning Summary
+                      </h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">
+                        <span className="font-mono-num font-semibold text-slate-900">
+                          {weeklySessions.length}
+                        </span>{' '}
+                        sessions this week <span aria-hidden="true">·</span>{' '}
+                        <span className="font-mono-num font-semibold text-slate-900">
+                          {weeklyStars}
+                        </span>{' '}
+                        effort stars <span aria-hidden="true">·</span>{' '}
+                        <span className="font-mono-num font-semibold text-slate-900">
+                          {activeChild.streakDays ?? 0}
+                        </span>
+                        -day kind streak ({activeChild.streakFreezeRemaining ?? 2} rest shields)
+                        {typeof activeChild.recentFluencyWcpm === 'number' &&
+                        activeChild.recentFluencyWcpm > 0
+                          ? ` · ${activeChild.recentFluencyWcpm} WCPM reading speed`
+                          : ''}
+                      </p>
                     </div>
-                    <div className="font-display text-2xl font-bold font-mono-num text-slate-900">
-                      {tier.participationSessions} sessions · {tier.effortStars} stars
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={downloadingTravelPack}
+                        onClick={async () => {
+                          setDownloadingTravelPack(true);
+                          try {
+                            const res = await downloadThreeLessonsOffline(activeChild, sessions);
+                            setTravelPackNote(
+                              `Downloaded ${res.savedUnits.length} lessons and ${res.cachedAssetCount} visual assets for ${activeChild.name}'s offline travel.`
+                            );
+                          } finally {
+                            setDownloadingTravelPack(false);
+                          }
+                        }}
+                        className="min-h-[44px] px-4 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                      >
+                        {downloadingTravelPack ? (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                        )}
+                        <span>Download 3 Travel Lessons</span>
+                      </button>
+
+                      {printableUnit && (
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="min-h-[44px] px-4 py-2 bg-[#FAFBFD] hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Printer className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                          <span>Print Offline Practice Sheet</span>
+                        </button>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-600">
-                      Celebrates effort and showing up — never conflated with mastery.
+                  </section>
+
+                  {travelPackNote && (
+                    <p className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+                      {travelPackNote}
                     </p>
-                  </div>
-                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
-                      2 · Understanding
+                  )}
+
+                  <section
+                    aria-label="Three-tier progress summary"
+                    className="grid grid-cols-1 md:grid-cols-3 gap-4"
+                  >
+                    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        1 · Participation
+                      </div>
+                      <div className="font-display text-2xl font-bold font-mono-num text-slate-900">
+                        {tier.participationSessions} sessions · {tier.effortStars} stars
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Celebrates effort and showing up — never conflated with mastery.
+                      </p>
                     </div>
-                    <div className="font-display text-2xl font-bold font-mono-num text-indigo-700">
-                      {tier.understandingUnits} / {tier.totalBandUnits} units
+                    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                        2 · Understanding
+                      </div>
+                      <div className="font-display text-2xl font-bold font-mono-num text-indigo-700">
+                        {tier.understandingUnits} / {tier.totalBandUnits} units
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Units reaching Proficient or higher on Mastery Checks.
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-600">
-                      Units reaching Proficient or higher on Mastery Checks.
-                    </p>
-                  </div>
-                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
-                      3 · Mastery
+                    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                        3 · Mastery
+                      </div>
+                      <div className="font-display text-2xl font-bold font-mono-num text-emerald-700">
+                        {tier.masteredUnits} / {tier.totalBandUnits} units
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Units consistently mastered across multiple verified checks.
+                      </p>
                     </div>
-                    <div className="font-display text-2xl font-bold font-mono-num text-emerald-700">
-                      {tier.masteredUnits} / {tier.totalBandUnits} units
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      Units consistently mastered across multiple verified checks.
-                    </p>
-                  </div>
-                </section>
+                  </section>
+                </>
               );
             })()}
 
@@ -880,18 +1057,84 @@ export function ParentCorner({
               <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
                 <div className="space-y-1">
                   <h3 className="font-display text-lg font-bold text-slate-900">
-                    Curriculum Mastery &amp; Next Recommendations ({activeChild.name})
+                    Curriculum Mastery, Today&apos;s Plan &amp; Next Recommendations ({activeChild.name})
                   </h3>
                   <p className="text-xs text-slate-500">
                     Band: <span className="font-semibold text-slate-700 uppercase">{inferLevelBandFromChild(activeChild)}</span>{' '}
+                    <span aria-hidden="true">·</span> {activeFrameworkOpt.shortLabel}{' '}
                     <span aria-hidden="true">·</span> Version {CURRICULUM_CATALOG_VERSION}{' '}
                     <span aria-hidden="true">·</span> {CURRICULUM_SOURCE}
                   </p>
                 </div>
                 <span className="text-xs text-slate-600">
-                  Mastery updates only from verified Mastery Checks (not chat turns alone).
+                  Assign up to 5 priority units for {activeChild.name}&apos;s launcher playlist.
                 </span>
               </div>
+
+              {assignNotice && (
+                <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
+                  {assignNotice}
+                </p>
+              )}
+
+              {onAssignChildTopics && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cleanTopic = customHomeworkTopic.trim();
+                    if (!cleanTopic) return;
+                    const cleanSubj = customHomeworkSubject.trim() || 'Weekly Homework';
+                    const encoded = `custom|${cleanSubj.slice(0, 40)}|${cleanTopic.slice(0, 60)}`;
+                    const existing = activeChild.assignedTopics ?? [];
+                    if (existing.length >= 5) {
+                      setAssignNotice('Up to 5 topics can be assigned at once. Remove one below first.');
+                      return;
+                    }
+                    setSavingAssignUnitId('__custom_hw__');
+                    setAssignNotice(null);
+                    try {
+                      await onAssignChildTopics(activeChild.id, [...existing, encoded]);
+                      setCustomHomeworkSubject('');
+                      setCustomHomeworkTopic('');
+                    } finally {
+                      setSavingAssignUnitId(null);
+                    }
+                  }}
+                  className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-end gap-3"
+                >
+                  <div className="flex-1 space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Assign Teacher&apos;s Weekly Homework Topic
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={customHomeworkTopic}
+                      onChange={(e) => setCustomHomeworkTopic(e.target.value)}
+                      placeholder="e.g. Equivalent Fractions Worksheet or Long Vowel /ai/"
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div className="sm:w-44 space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">Subject</label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={customHomeworkSubject}
+                      onChange={(e) => setCustomHomeworkSubject(e.target.value)}
+                      placeholder="e.g. Mathematics"
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingAssignUnitId === '__custom_hw__' || !customHomeworkTopic.trim()}
+                    className="min-h-[40px] px-4 py-2 bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {savingAssignUnitId === '__custom_hw__' ? 'Adding...' : 'Assign with Gold Star'}
+                  </button>
+                </form>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-7 space-y-3">
@@ -899,7 +1142,7 @@ export function ParentCorner({
                     Curriculum Units &amp; Mastery Status
                   </h4>
                   <div className="space-y-2.5">
-                    {computeChildMasteryProgress(activeChild, sessions).map((item) => {
+                    {activeProgressList.map((item) => {
                       const statusLabel =
                         item.status === 'mastered'
                           ? 'Mastered'
@@ -918,10 +1161,17 @@ export function ParentCorner({
                             : item.status === 'developing'
                               ? 'text-amber-700'
                               : 'text-slate-500';
+                      const encodedEntry = encodeAssignedTopicEntry(item.unit);
+                      const isAssigned = (activeChild.assignedTopics ?? []).some((raw) => {
+                        const decoded = decodeAssignedTopicEntry(raw);
+                        return decoded?.unitId === item.unit.id || raw === encodedEntry;
+                      });
+                      const isToggling = savingAssignUnitId === item.unit.id;
+
                       return (
                         <div
                           key={item.unit.id}
-                          className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div className="space-y-0.5 min-w-0">
                             <div className="text-sm font-semibold text-slate-900">
@@ -933,18 +1183,45 @@ export function ParentCorner({
                               {item.unit.objectives[0]}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              {item.unit.nerdcReference}
+                              {formatFrameworkReference(item.unit, frameworkDraft)}
                             </div>
                           </div>
-                          <div className="text-right shrink-0 space-y-0.5">
-                            <div className={`text-xs font-semibold ${statusTone}`}>
-                              {statusLabel}
+                          <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+                            <div className="text-right space-y-0.5">
+                              <div className={`text-xs font-semibold ${statusTone}`}>
+                                {statusLabel}
+                              </div>
+                              <div className="text-[11px] font-mono-num text-slate-500">
+                                {item.assessedSessions > 0
+                                  ? `Best check: ${item.bestScore}%`
+                                  : `${item.practiceSessions} practice session${item.practiceSessions === 1 ? '' : 's'}`}
+                              </div>
                             </div>
-                            <div className="text-[11px] font-mono-num text-slate-500">
-                              {item.assessedSessions > 0
-                                ? `Best check: ${item.bestScore}%`
-                                : `${item.practiceSessions} practice session${item.practiceSessions === 1 ? '' : 's'}`}
-                            </div>
+                            {onAssignChildTopics && (
+                              <button
+                                type="button"
+                                disabled={isToggling}
+                                onClick={() =>
+                                  void handleToggleAssignUnit(
+                                    activeChild,
+                                    encodedEntry,
+                                    item.unit.id,
+                                    isAssigned
+                                  )
+                                }
+                                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                                  isAssigned
+                                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:border-sky-300'
+                                }`}
+                              >
+                                {isToggling
+                                  ? 'Saving...'
+                                  : isAssigned
+                                    ? 'Assigned ✓'
+                                    : 'Assign Today'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1202,6 +1479,97 @@ export function ParentCorner({
           </div>
         )}
       </section>
+      </div>
+
+      {/* Printable Offline Practice Worksheet (visible only on window.print()) */}
+      {activeChild && printableUnit && (
+        <section className="print-only space-y-6 p-6 bg-white text-slate-900">
+          <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                BrightDesk Coach · Offline Printable Practice Sheet
+              </div>
+              <h2 className="font-display text-2xl font-bold">
+                {printableUnit.subject}: {printableUnit.topic}
+              </h2>
+              <p className="text-xs text-slate-600">
+                Learner: {activeChild.name} ({formatClassLevel(activeChild, labelModeDraft)}){' '}
+                <span aria-hidden="true">·</span> {formatFrameworkReference(printableUnit, frameworkDraft)}
+              </p>
+            </div>
+            <div className="text-right text-xs text-slate-600">
+              <div>Family: {family.displayName}</div>
+              <div>Date: ____________________</div>
+            </div>
+          </div>
+
+          <div className="border border-slate-300 rounded-xl p-4 space-y-2">
+            <h3 className="text-sm font-bold">Mini Lesson Guide</h3>
+            <p className="text-xs leading-relaxed text-slate-700">
+              {printableUnit.lessonContent.overview}
+            </p>
+            <div className="pt-1 space-y-1">
+              <div className="text-xs font-semibold text-slate-800">Key Examples:</div>
+              <ul className="list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+                {printableUnit.lessonContent.keyExamples.map((ex, i) => (
+                  <li key={i}>{ex}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <h3 className="text-sm font-bold">Practice Questions (Circle or Write Your Answer)</h3>
+            <ol className="space-y-4 list-decimal pl-5">
+              {printableUnit.assessmentQuestions.map((q) => (
+                <li key={q.id} className="text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900">{q.prompt}</div>
+                  {q.choices && q.choices.length > 0 && (
+                    <div className="flex flex-wrap gap-4 pt-1 text-slate-700">
+                      {q.choices.map((c, ci) => (
+                        <span key={ci}>
+                          ({String.fromCharCode(65 + ci)}) {c}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+
+          {inferLevelBandFromChild(activeChild) === 'nursery' && (
+            <div className="border-2 border-dashed border-slate-400 rounded-xl p-4 space-y-3">
+              <div className="text-sm font-bold text-slate-900">
+                Nursery Coloring &amp; Tracing Corner
+              </div>
+              <p className="text-xs text-slate-700">
+                Trace the dotted letters and numbers slowly, then color inside the big circle and star!
+              </p>
+              <div className="flex items-center justify-between gap-6 py-2">
+                <div className="font-display text-3xl tracking-[0.35em] font-bold text-slate-300 border-b border-dotted border-slate-400 pb-1">
+                  A B C · 1 2 3
+                </div>
+                <svg viewBox="0 0 180 70" className="w-44 h-16 shrink-0">
+                  <circle cx="42" cy="35" r="26" fill="none" stroke="#334155" strokeWidth="2.5" strokeDasharray="4 3" />
+                  <polygon points="128,8 135,26 154,26 139,38 145,56 128,45 111,56 117,38 102,26 121,26" fill="none" stroke="#334155" strokeWidth="2.5" strokeDasharray="4 3" />
+                </svg>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-slate-300 text-[11px] text-slate-600 space-y-1">
+            <div className="font-semibold text-slate-800">Parent Answer Key &amp; Coaching Notes:</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {printableUnit.assessmentQuestions.map((q, idx) => (
+                <span key={q.id}>
+                  Q{idx + 1}: {q.expectedAnswer}
+                </span>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

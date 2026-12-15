@@ -2,12 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEMO_CHILDREN_SEED, getSubjectSuggestionsForChild } from '../src/data/curriculum';
 import {
+  COACHING_LANGUAGE_OPTIONS,
   CURRICULUM_CATALOG,
   CURRICULUM_CATALOG_VERSION,
+  CURRICULUM_FRAMEWORK_OPTIONS,
+  buildDailyQuestForChild,
   computeChildMasteryProgress,
+  computeKindStreakUpdate,
   computeThreeTierProgress,
+  encodeAssignedTopicEntry,
+  formatFrameworkReference,
   getRecommendedNextUnits,
   inferLevelBandFromChild,
+  pickNextUnitQuestion,
+  resolveStudioDeskMode,
 } from '../src/data/curriculumCatalog';
 import { CoachingSession } from '../src/types';
 
@@ -28,7 +36,7 @@ test('CURRICULUM_CATALOG covers Nursery, Primary, JSS, SSS, and Adaptive bands w
     assert.ok(unit.lessonSteps.length > 0, `Missing lessonSteps on ${unit.id}`);
     assert.ok(unit.lessonContent.overview.length > 0, `Missing lessonContent on ${unit.id}`);
     assert.ok(unit.assessmentCriteria.length > 0, `Missing assessmentCriteria on ${unit.id}`);
-    assert.ok(unit.assessmentQuestions.length > 0, `Missing assessmentQuestions on ${unit.id}`);
+    assert.ok(unit.assessmentQuestions.length >= 5, `Expected >= 5 assessmentQuestions on ${unit.id}`);
     assert.ok(unit.nerdcReference.length > 0, `Missing nerdcReference on ${unit.id}`);
   }
 });
@@ -208,4 +216,77 @@ test('computeThreeTierProgress strictly separates Participation, Understanding, 
   assert.equal(summary.masteredUnits, 1);
   assert.ok(summary.totalBandUnits >= 3);
 });
+
+test('Global frameworks, 9 coaching languages, studio desk resolution, Daily Quests, and Kind Streaks work as expected', () => {
+  assert.equal(COACHING_LANGUAGE_OPTIONS.length, 9);
+  assert.equal(CURRICULUM_FRAMEWORK_OPTIONS.length, 4);
+
+  const unitIds = new Set(CURRICULUM_CATALOG.map((u) => u.id));
+  for (const requiredId of [
+    'lang-yo-found',
+    'lang-ig-found',
+    'lang-ha-found',
+    'lang-sw-found',
+    'lang-zh-found',
+    'lang-ar-found',
+  ]) {
+    assert.ok(unitIds.has(requiredId), `Missing language starter unit: ${requiredId}`);
+  }
+
+  const fracUnit = CURRICULUM_CATALOG.find((u) => u.id === 'pri-frac-4')!;
+  assert.ok(formatFrameworkReference(fracUnit, 'uk').includes('UK'));
+  const firstQ = pickNextUnitQuestion(fracUnit, []);
+  assert.ok(firstQ);
+  const secondQ = pickNextUnitQuestion(fracUnit, [firstQ.id]);
+  assert.ok(secondQ && secondQ.id !== firstQ.id);
+
+  assert.equal(
+    resolveStudioDeskMode({
+      age: 5,
+      primaryLevel: 'Nursery 2',
+      gradeLevel: 'Pre-K',
+      visualSupportLevel: 'high_visual',
+    }),
+    'play_desk'
+  );
+  assert.equal(
+    resolveStudioDeskMode({
+      age: 9,
+      primaryLevel: 'Primary 4',
+      gradeLevel: 'Grade 4',
+      visualSupportLevel: 'balanced',
+    }),
+    'focus_desk'
+  );
+  assert.equal(
+    resolveStudioDeskMode({
+      age: 15,
+      primaryLevel: 'SSS 2',
+      gradeLevel: 'Grade 11',
+      visualSupportLevel: 'study_desk',
+    }),
+    'exam_desk'
+  );
+
+  const child = {
+    id: 'ada',
+    primaryLevel: 'Primary 4',
+    gradeLevel: 'Grade 4',
+    age: 9,
+    assignedTopics: [encodeAssignedTopicEntry(fracUnit)],
+  };
+  const quest = buildDailyQuestForChild(child, []);
+  assert.equal(quest.length, 3);
+  assert.equal(quest[0].kind, 'parent_assigned');
+  assert.equal(quest[0].unit.id, 'pri-frac-4');
+
+  const shieldUsed = computeKindStreakUpdate(
+    { streakDays: 4, streakFreezeRemaining: 2, lastPracticeDateIso: '2026-12-10' },
+    '2026-12-12'
+  );
+  assert.equal(shieldUsed.streakDays, 5);
+  assert.equal(shieldUsed.streakFreezeRemaining, 1);
+  assert.equal(shieldUsed.usedRestShield, true);
+});
+
 

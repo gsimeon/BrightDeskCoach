@@ -14,6 +14,7 @@ import { ParentCorner } from './components/ParentCorner';
 import { ParentalConsentCard } from './components/ParentalConsentCard';
 import { SignInLanding } from './components/SignInLanding';
 import { AppView, StudioTopBar } from './components/StudioTopBar';
+import { computeKindStreakUpdate } from './data/curriculumCatalog';
 import {
   auth,
   awardChildBadges,
@@ -22,6 +23,7 @@ import {
   CreateChildInput,
   deleteChildProfile,
   ensureFamilyAndStarterChildren,
+  getAuthIdToken,
   loadFamilySessions,
   saveCompletedCoachingSession,
   saveFamilyParentalConsent,
@@ -30,16 +32,21 @@ import {
   signInParentWithGoogle,
   signOutParent,
   testFirestoreConnection,
+  updateChildAssignedTopics,
+  updateChildFluencyProgress,
   updateChildTuning,
   updateFamilyCurriculumMode,
   withdrawFamilyParentalConsent,
 } from './lib/firebase';
+import { flushOfflineAttempts } from './lib/offlinePacks';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
+  FluencyHistoryEntry,
   LevelBand,
   MasteryStatus,
   SpeechMode,
@@ -57,6 +64,11 @@ function StudioApp() {
   const [sessions, setSessions] = useState<CoachingSession[]>([]);
   const [activeChildId, setActiveChildId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('launcher');
+  const [launchTarget, setLaunchTarget] = useState<{
+    unitId?: string;
+    subject: string;
+    topic: string;
+  } | null>(null);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -73,6 +85,7 @@ function StudioApp() {
         setChildrenList([]);
         setSessions([]);
         setActiveChildId(null);
+        setLaunchTarget(null);
         setActiveView('launcher');
         return;
       }
@@ -100,6 +113,33 @@ function StudioApp() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+
+    async function tryFlushQueue() {
+      if (cancelled || !navigator.onLine) return;
+      try {
+        const token = await getAuthIdToken();
+        if (!cancelled) {
+          await flushOfflineAttempts(token);
+        }
+      } catch {
+        // Ignore transient offline sync flush failures
+      }
+    }
+
+    void tryFlushQueue();
+    const handleOnline = () => {
+      void tryFlushQueue();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user]);
+
   async function handleSignIn() {
     setSigningIn(true);
     setAuthError(null);
@@ -119,14 +159,29 @@ function StudioApp() {
   async function handleChangeLabelMode(mode: CurriculumLabelMode) {
     if (!user || !family) return;
     setFamily({ ...family, curriculumLabelMode: mode });
-    await updateFamilyCurriculumMode(user.uid, family.displayName, mode);
+    await updateFamilyCurriculumMode(
+      user.uid,
+      family.displayName,
+      mode,
+      family.curriculumFramework
+    );
   }
 
-  async function handleSaveFamilyPrefs(displayName: string, mode: CurriculumLabelMode) {
+  async function handleSaveFamilyPrefs(
+    displayName: string,
+    mode: CurriculumLabelMode,
+    curriculumFramework?: CurriculumFramework
+  ) {
     if (!user || !family) return;
     const cleanName = displayName.trim() || family.displayName;
-    setFamily({ ...family, displayName: cleanName, curriculumLabelMode: mode });
-    await updateFamilyCurriculumMode(user.uid, cleanName, mode);
+    const nextFramework = curriculumFramework ?? family.curriculumFramework ?? 'nerdc';
+    setFamily({
+      ...family,
+      displayName: cleanName,
+      curriculumLabelMode: mode,
+      curriculumFramework: nextFramework,
+    });
+    await updateFamilyCurriculumMode(user.uid, cleanName, mode, nextFramework);
   }
 
   async function handleSaveChildTuning(updatedChild: ChildProfile) {
@@ -134,6 +189,51 @@ function StudioApp() {
     await updateChildTuning(user.uid, updatedChild);
     setChildrenList((prev) =>
       prev.map((c) => (c.id === updatedChild.id ? updatedChild : c))
+    );
+  }
+
+  async function handleAssignChildTopics(childId: string, assignedTopics: string[]) {
+    if (!user) return;
+    const cleaned = await updateChildAssignedTopics(user.uid, childId, assignedTopics);
+    setChildrenList((prev) =>
+      prev.map((c) => (c.id === childId ? { ...c, assignedTopics: cleaned } : c))
+    );
+  }
+
+  async function handleFluencyComplete(
+    childId: string,
+    wcpm: number,
+    earnedFluencyBadge: boolean,
+    accuracyPct = 90,
+    passageTitle = 'Read-Along Story'
+  ) {
+    if (!user) return;
+    const target = childrenList.find((c) => c.id === childId);
+    const currentBadges = target?.earnedBadges ?? [];
+    const nextBadges = earnedFluencyBadge
+      ? Array.from(new Set([...currentBadges, 'fluency_reader']))
+      : undefined;
+    const prevHistory = target?.recentFluencyHistory ?? [];
+    const nextEntry: FluencyHistoryEntry = {
+      wcpm: Math.max(0, Math.round(wcpm)),
+      accuracyPct: Math.max(0, Math.min(100, Math.round(accuracyPct))),
+      passageTitle: passageTitle.slice(0, 80),
+      recordedAtIso: new Date().toISOString(),
+    };
+    const nextHistory = [...prevHistory, nextEntry].slice(-12);
+
+    await updateChildFluencyProgress(user.uid, childId, wcpm, nextBadges, nextHistory);
+    setChildrenList((prev) =>
+      prev.map((c) =>
+        c.id === childId
+          ? {
+              ...c,
+              recentFluencyWcpm: wcpm,
+              recentFluencyHistory: nextHistory,
+              ...(nextBadges ? { earnedBadges: nextBadges } : {}),
+            }
+          : c
+      )
     );
   }
 
@@ -206,6 +306,7 @@ function StudioApp() {
     setChildrenList((prev) => prev.filter((c) => c.id !== childId));
     if (activeChildId === childId) {
       setActiveChildId(null);
+      setLaunchTarget(null);
       if (activeView === 'studio') {
         setActiveView('launcher');
       }
@@ -262,6 +363,7 @@ function StudioApp() {
       uid: user.uid,
       ...params,
     });
+    const nextStreak = computeKindStreakUpdate(params.child);
 
     setSessions((prev) => [saved, ...prev]);
     setChildrenList((prev) =>
@@ -273,6 +375,9 @@ function StudioApp() {
               sessionsCompleted: c.sessionsCompleted + 1,
               lastTopicSummary: `${params.topic}: ${saved.highlightSummary}`,
               earnedBadges: params.earnedBadges ?? c.earnedBadges ?? [],
+              streakDays: nextStreak.streakDays,
+              streakFreezeRemaining: nextStreak.streakFreezeRemaining,
+              lastPracticeDateIso: nextStreak.lastPracticeDateIso,
             }
           : c
       )
@@ -285,22 +390,24 @@ function StudioApp() {
 
   return (
     <div className="min-h-screen bg-[#FAFBFD] text-slate-900">
-      <StudioTopBar
-        activeView={activeView}
-        canOpenStudio={Boolean(activeChild)}
-        isSignedIn={Boolean(user)}
-        onNavigate={(view) => {
-          if (view === 'studio' && !activeChild) return;
-          setActiveView(view);
-        }}
-        onAuthAction={() => {
-          if (user) {
-            void handleSignOut();
-          } else {
-            void handleSignIn();
-          }
-        }}
-      />
+      <div className="no-print">
+        <StudioTopBar
+          activeView={activeView}
+          canOpenStudio={Boolean(activeChild)}
+          isSignedIn={Boolean(user)}
+          onNavigate={(view) => {
+            if (view === 'studio' && !activeChild) return;
+            setActiveView(view);
+          }}
+          onAuthAction={() => {
+            if (user) {
+              void handleSignOut();
+            } else {
+              void handleSignIn();
+            }
+          }}
+        />
+      </div>
 
       {!authReady || loadingWorkspace ? (
         <main className="max-w-3xl mx-auto px-6 py-24 flex flex-col items-center justify-center text-center gap-4">
@@ -320,9 +427,15 @@ function StudioApp() {
           <CoachingStudio
             child={activeChild}
             labelMode={family.curriculumLabelMode}
+            curriculumFramework={family.curriculumFramework ?? 'nerdc'}
             childSessions={sessions.filter((s) => s.childId === activeChild.id)}
+            initialLaunchTarget={launchTarget}
             onAwardBadges={handleAwardBadges}
-            onBackToLauncher={() => setActiveView('launcher')}
+            onFluencyComplete={handleFluencyComplete}
+            onBackToLauncher={() => {
+              setLaunchTarget(null);
+              setActiveView('launcher');
+            }}
             onSaveSession={handleSaveCompletedSession}
           />
         ) : (
@@ -339,6 +452,7 @@ function StudioApp() {
           sessions={sessions}
           onSaveFamilyPrefs={handleSaveFamilyPrefs}
           onSaveChildTuning={handleSaveChildTuning}
+          onAssignChildTopics={handleAssignChildTopics}
           onAcceptConsent={handleAcceptConsent}
           onWithdrawConsent={handleWithdrawConsent}
           onSaveParentPinHash={handleSaveParentPinHash}
@@ -351,8 +465,15 @@ function StudioApp() {
           childrenList={childrenList}
           sessions={sessions}
           labelMode={family.curriculumLabelMode}
+          curriculumFramework={family.curriculumFramework ?? 'nerdc'}
           onChangeLabelMode={(mode) => void handleChangeLabelMode(mode)}
           onSelectChild={(child) => {
+            setLaunchTarget(null);
+            setActiveChildId(child.id);
+            setActiveView('studio');
+          }}
+          onLaunchTarget={(child, target) => {
+            setLaunchTarget(target);
             setActiveChildId(child.id);
             setActiveView('studio');
           }}
@@ -361,7 +482,9 @@ function StudioApp() {
           onOpenParentCorner={() => setActiveView('parent')}
         />
       )}
-      <OfflineBanner />
+      <div className="no-print">
+        <OfflineBanner />
+      </div>
     </div>
   );
 }
@@ -373,3 +496,4 @@ export default function App() {
     </ErrorBoundary>
   );
 }
+

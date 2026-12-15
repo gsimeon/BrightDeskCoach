@@ -1,11 +1,29 @@
 export type CurriculumLabelMode = 'dual' | 'primary' | 'grade';
+export type CurriculumFramework = 'nerdc' | 'uk' | 'us' | 'ib';
 export type SpeechMode = 'patient_turn' | 'live_conversation';
 export type ReadingSpeed = 'gentle' | 'steady' | 'brisk';
 export type VisualSupportLevel = 'high_visual' | 'balanced' | 'study_desk';
-export type CoachingLanguage = 'english' | 'french' | 'spanish';
+export type CoachingLanguage =
+  | 'english'
+  | 'french'
+  | 'spanish'
+  | 'yoruba'
+  | 'igbo'
+  | 'hausa'
+  | 'swahili'
+  | 'mandarin'
+  | 'arabic';
 export type LevelBand = 'nursery' | 'primary' | 'jss' | 'sss' | 'adaptive';
 export type MasteryStatus = 'not_assessed' | 'developing' | 'proficient' | 'mastered';
 export type CurriculumTerm = 'Term 1' | 'Term 2' | 'Term 3' | 'Continuous';
+export type StudioDeskMode = 'play_desk' | 'focus_desk' | 'exam_desk';
+
+export interface FluencyHistoryEntry {
+  wcpm: number;
+  accuracyPct: number;
+  passageTitle: string;
+  recordedAtIso: string;
+}
 
 export type ConsentStatus = 'accepted' | 'withdrawn';
 
@@ -14,6 +32,7 @@ export interface FamilyProfile {
   displayName: string;
   email: string;
   curriculumLabelMode: CurriculumLabelMode;
+  curriculumFramework?: CurriculumFramework;
   seededStarterProfiles: boolean;
   consentAccepted?: boolean;
   consentAcceptedAt?: string;
@@ -45,6 +64,12 @@ export interface ChildProfile {
   starsEarned: number;
   sessionsCompleted: number;
   earnedBadges?: string[];
+  assignedTopics?: string[];
+  streakDays?: number;
+  streakFreezeRemaining?: number;
+  lastPracticeDateIso?: string;
+  recentFluencyWcpm?: number;
+  recentFluencyHistory?: FluencyHistoryEntry[];
   sortOrder: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -88,6 +113,8 @@ export interface CurriculumUnit {
   assessmentCriteria: string;
   assessmentQuestions: CurriculumAssessmentQuestion[];
   nerdcReference: string;
+  frameworkAlignments?: Partial<Record<CurriculumFramework, string>>;
+  examTags?: string[];
   masteryPassThreshold: number;
   coachingLanguage: CoachingLanguage;
 }
@@ -159,4 +186,25 @@ export interface SessionSummaryResponse {
   highlightSummary: string;
   nextStepTip: string;
   starsAwarded: number;
+}
+
+export interface HomeworkScanResponse {
+  detectedSubject: string;
+  detectedTopic: string;
+  studentWorkObservation: string;
+  gentleDiagnosis: string;
+  firstSocraticQuestion: string;
+  stepHints: string[];
+  visualChoices: string[];
+}
+
+export interface ReadAlongEvaluationResponse {
+  spokenTranscript: string;
+  wcpm: number;
+  accuracyPct: number;
+  matchedWordsCount: number;
+  totalWordsCount: number;
+  trickyWords: string[];
+  coachFeedback: string;
+  earnedFluencyBadge: boolean;
 }

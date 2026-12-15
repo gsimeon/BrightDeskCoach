@@ -43,4 +43,12 @@ test('Every starter curriculum topic resolves to a bold image with write-up and 
   assert.equal(topicHasVideoLesson('Counting 1 to 10', 'Count 1 to 5 with Fingers'), true);
   assert.equal(topicHasVideoLesson('French Language', 'Bonjour & Everyday French Greetings', 'french'), true);
   assert.equal(topicHasVideoLesson('Spanish Language', 'Hola & Everyday Spanish Greetings', 'spanish'), true);
+  assert.equal(topicHasVideoLesson('Arabic Language', 'Marḥaban! Arabic Greetings & Counting', 'arabic'), true);
+
+  assert.equal(resolveLessonMedia('Basic Science', 'Electric Circuits & Conductivity').diagramKind, 'circuit');
+  assert.equal(resolveLessonMedia('Physics', 'States of Matter & Particle Model').diagramKind, 'particles');
+  assert.equal(resolveLessonMedia('Mathematics', 'Quadratic Functions & Parabolas').diagramKind, 'quadratic');
+  assert.equal(resolveLessonMedia('Physics', 'Kinematics v-t Graphs').diagramKind, 'kinematics');
+  assert.equal(resolveLessonMedia('Algebra', 'Linear Equations 3x - 4 = 11').diagramKind, 'balance');
+  assert.equal(resolveLessonMedia('Mathematics', 'Fractions & Equivalent Bars').diagramKind, 'fractions');
 });

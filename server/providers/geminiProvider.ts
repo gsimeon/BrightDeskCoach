@@ -9,6 +9,7 @@ import {
 import { ReadingSpeed } from '../../src/types';
 import { withTimeout } from '../auth';
 import {
+  parseHomeworkScanJson,
   parseSessionSummaryResponse,
   parseTutorTurnJson,
   validateStageCard,
@@ -191,6 +192,7 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
           topic: params.topic,
           isLiveVoice: false,
           coachingLanguage: params.coachingLanguage,
+          curriculumFramework: params.curriculumFramework,
           curriculumUnit: params.curriculumUnit,
           isMasteryCheck: params.isMasteryCheck,
         });
@@ -228,6 +230,7 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
           topic: params.topic,
           isLiveVoice: false,
           coachingLanguage: params.coachingLanguage,
+          curriculumFramework: params.curriculumFramework,
           curriculumUnit: params.curriculumUnit,
           isMasteryCheck: params.isMasteryCheck,
         });
@@ -333,7 +336,7 @@ Output two XML-style blocks in this exact order and nothing else:
         const { betaAi } = getGeminiClients();
         const contextNote =
           topic && subject
-            ? ` The lesson is "${topic}" (${subject}, language: ${coachingLanguage}), so they may speak English, French, or Spanish words.`
+            ? ` The lesson is "${topic}" (${subject}, language: ${coachingLanguage}).`
             : '';
 
         const runTranscribe = () =>
@@ -555,6 +558,101 @@ Output two XML-style blocks in this exact order and nothing else:
             }
           },
         };
+      },
+    },
+
+    vision: {
+      async analyzeHomeworkImage({
+        imageBase64,
+        mimeType,
+        child,
+        subjectHint,
+        questionNote,
+        coachingLanguage = 'english',
+        curriculumFramework = 'nerdc',
+      }) {
+        const { ai } = getGeminiClients();
+        const systemInstruction = `You are Coach Sunny, a warm Socratic homework helper in BrightDesk Coach assisting ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${child.gradeLevel}, Curriculum Lens: ${curriculumFramework.toUpperCase()}, Language: ${coachingLanguage}).
+SOCRATIC GUARDRAIL (STRICT):
+- Read the uploaded homework/worksheet photo and any handwritten student steps carefully.
+- NEVER reveal the final numeric solution or completed final answer directly!
+- Identify what the problem asks, gently note what ${child.name} already wrote correctly or where a step drifted, and formulate ONE encouraging first Socratic question plus 2-3 scaffolded hints and 2-3 quick tap-able intermediate reasoning choices (never putting a direct "giveaway final answer" label).`;
+
+        const promptText = `Examine this student worksheet image.${
+          subjectHint ? ` Subject hint: ${subjectHint}.` : ''
+        }${questionNote ? ` Student note: "${questionNote}".` : ''} Return structured Socratic coaching fields in clean JSON.`;
+
+        const runScan = (model: string, thinkingLevel: 'low' | 'minimal') =>
+          withTimeout(
+            ai.interactions.create({
+              model,
+              store: false,
+              system_instruction: systemInstruction,
+              input: [
+                {
+                  type: 'image',
+                  mime_type: mimeType,
+                  data: imageBase64,
+                },
+                {
+                  type: 'text',
+                  text: promptText,
+                },
+              ],
+              generation_config: {
+                thinking_level: thinkingLevel,
+              },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    detectedSubject: { type: 'string' },
+                    detectedTopic: { type: 'string' },
+                    studentWorkObservation: { type: 'string' },
+                    gentleDiagnosis: { type: 'string' },
+                    firstSocraticQuestion: { type: 'string' },
+                    stepHints: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                    visualChoices: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                  },
+                  required: [
+                    'detectedSubject',
+                    'detectedTopic',
+                    'studentWorkObservation',
+                    'gentleDiagnosis',
+                    'firstSocraticQuestion',
+                    'stepHints',
+                    'visualChoices',
+                  ],
+                },
+              },
+            }),
+            GEMINI_REQUEST_TIMEOUT_MS,
+            'Homework scan'
+          );
+
+        let interaction;
+        try {
+          interaction = await runScan(FALLBACK_TUTOR_MODEL, 'low');
+        } catch (err) {
+          if (!isTransientUnavailableError(err)) {
+            throw err;
+          }
+          await waitMs(350);
+          interaction = await runScan(FAST_TUTOR_MODEL, 'minimal');
+        }
+
+        return parseHomeworkScanJson(
+          interaction.output_text ?? '{}',
+          subjectHint || 'Homework Coach'
+        );
       },
     },
   };

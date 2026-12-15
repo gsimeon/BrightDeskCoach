@@ -82,9 +82,40 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
       }),
+      // When HMR is disabled (e.g. DISABLE_HMR=true), Vite's client HMR WebSocket
+      // is undefined, causing vite-plugin-pwa's default registerDevSW() call to
+      // import.meta.hot.send(...) to throw a TypeError. Register the dev SW
+      // directly via navigator.serviceWorker instead.
+      {
+        name: 'pwa-safe-dev-sw-without-hmr',
+        apply: 'serve',
+        enforce: 'pre',
+        resolveId(id: string) {
+          if (
+            process.env.DISABLE_HMR === 'true' &&
+            id === '/@vite-plugin-pwa/pwa-entry-point-loaded'
+          ) {
+            return '\0pwa-dev-sw-no-hmr';
+          }
+          return undefined;
+        },
+        load(id: string) {
+          if (id === '\0pwa-dev-sw-no-hmr') {
+            return `export default function registerDevSW() {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker
+      .register('/dev-sw.js?dev-sw', { scope: '/' })
+      .catch(() => {});
+  }
+}
+`;
+          }
+          return undefined;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

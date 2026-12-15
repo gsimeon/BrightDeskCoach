@@ -47,6 +47,7 @@ service cloud.firestore {
           'displayName',
           'email',
           'curriculumLabelMode',
+          'curriculumFramework',
           'seededStarterProfiles',
           'consentAccepted',
           'consentAcceptedAt',
@@ -67,6 +68,7 @@ service cloud.firestore {
         && data.email.size() >= 3
         && data.email.size() <= 160
         && data.curriculumLabelMode in ['dual', 'primary', 'grade']
+        && (!('curriculumFramework' in data) || data.curriculumFramework in ['nerdc', 'uk', 'us', 'ib'])
         && data.seededStarterProfiles is bool
         && (!('consentAccepted' in data) || data.consentAccepted is bool)
         && (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is string && data.consentAcceptedAt.size() <= 40))
@@ -123,6 +125,12 @@ service cloud.firestore {
           'starsEarned',
           'sessionsCompleted',
           'earnedBadges',
+          'assignedTopics',
+          'streakDays',
+          'streakFreezeRemaining',
+          'lastPracticeDateIso',
+          'recentFluencyWcpm',
+          'recentFluencyHistory',
           'sortOrder',
           'createdAt',
           'updatedAt'
@@ -148,6 +156,28 @@ service cloud.firestore {
           data.earnedBadges is list
           && data.earnedBadges.size() <= 20
           && (data.earnedBadges.size() == 0 || (data.earnedBadges[0] is string && data.earnedBadges[0].size() >= 1 && data.earnedBadges[0].size() <= 40))
+        ))
+        && (!('assignedTopics' in data) || (
+          data.assignedTopics is list
+          && data.assignedTopics.size() <= 5
+          && (data.assignedTopics.size() == 0 || (data.assignedTopics[0] is string && data.assignedTopics[0].size() >= 3 && data.assignedTopics[0].size() <= 140))
+        ))
+        && (!('streakDays' in data) || (data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650))
+        && (!('streakFreezeRemaining' in data) || (data.streakFreezeRemaining is int && data.streakFreezeRemaining >= 0 && data.streakFreezeRemaining <= 5))
+        && (!('lastPracticeDateIso' in data) || (data.lastPracticeDateIso is string && data.lastPracticeDateIso.size() <= 20))
+        && (!('recentFluencyWcpm' in data) || (data.recentFluencyWcpm is int && data.recentFluencyWcpm >= 0 && data.recentFluencyWcpm <= 400))
+        && (!('recentFluencyHistory' in data) || (
+          data.recentFluencyHistory is list
+          && data.recentFluencyHistory.size() <= 12
+          && (data.recentFluencyHistory.size() == 0 || (
+            data.recentFluencyHistory[0] is map
+            && data.recentFluencyHistory[0].keys().hasAll(['wcpm', 'accuracyPct', 'passageTitle', 'recordedAtIso'])
+            && data.recentFluencyHistory[0].keys().hasOnly(['wcpm', 'accuracyPct', 'passageTitle', 'recordedAtIso'])
+            && data.recentFluencyHistory[0].wcpm is int && data.recentFluencyHistory[0].wcpm >= 0 && data.recentFluencyHistory[0].wcpm <= 400
+            && data.recentFluencyHistory[0].accuracyPct is int && data.recentFluencyHistory[0].accuracyPct >= 0 && data.recentFluencyHistory[0].accuracyPct <= 100
+            && data.recentFluencyHistory[0].passageTitle is string && data.recentFluencyHistory[0].passageTitle.size() >= 1 && data.recentFluencyHistory[0].passageTitle.size() <= 100
+            && data.recentFluencyHistory[0].recordedAtIso is string && data.recentFluencyHistory[0].recordedAtIso.size() <= 40
+          ))
         ))
         && data.parentGuidanceNote is string && data.parentGuidanceNote.size() <= 500
         && data.lastTopicSummary is string && data.lastTopicSummary.size() <= 400
@@ -202,7 +232,7 @@ service cloud.firestore {
         && data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 50
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60
         && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120
-        && (!('coachingLanguage' in data) || data.coachingLanguage in ['english', 'french', 'spanish'])
+        && (!('coachingLanguage' in data) || data.coachingLanguage in ['english', 'french', 'spanish', 'yoruba', 'igbo', 'hausa', 'swahili', 'mandarin', 'arabic'])
         && data.mode in ['patient_turn', 'live_conversation']
         && data.turnsCount is int && data.turnsCount >= 0 && data.turnsCount <= 500
         && data.starsAwarded is int && data.starsAwarded >= 0 && data.starsAwarded <= 50
@@ -253,6 +283,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'curriculumFramework', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['seededStarterProfiles', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'consentAccepted',
@@ -308,6 +339,9 @@ service cloud.firestore {
               'lastTopicSummary',
               'starsEarned',
               'sessionsCompleted',
+              'streakDays',
+              'streakFreezeRemaining',
+              'lastPracticeDateIso',
               'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
@@ -315,9 +349,36 @@ service cloud.firestore {
               'starsEarned',
               'sessionsCompleted',
               'earnedBadges',
+              'streakDays',
+              'streakFreezeRemaining',
+              'lastPracticeDateIso',
               'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
+              'earnedBadges',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedTopics',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'recentFluencyWcpm',
+              'recentFluencyHistory',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'recentFluencyWcpm',
+              'recentFluencyHistory',
+              'earnedBadges',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'recentFluencyWcpm',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'recentFluencyWcpm',
               'earnedBadges',
               'updatedAt'
             ])

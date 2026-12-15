@@ -68,6 +68,22 @@ function createMockProviders(): TutorProviderBundle {
         };
       },
     },
+    vision: {
+      async analyzeHomeworkImage({ subjectHint }) {
+        return {
+          detectedSubject: subjectHint || 'Mathematics',
+          detectedTopic: 'Two-Step Linear Equations',
+          studentWorkObservation: 'You wrote 2x + 4 = 10 clearly at the top.',
+          gentleDiagnosis: 'Great setup! Look at how +4 sits next to 2x.',
+          firstSocraticQuestion: 'Before dividing, how can we isolate 2x on one side?',
+          stepHints: [
+            'Subtract 4 from both sides of the equation.',
+            'Divide both sides by 2 to find x.',
+          ],
+          visualChoices: ['Subtract 4 from both sides', 'Divide by 2 first'],
+        };
+      },
+    },
   };
 }
 
@@ -715,5 +731,103 @@ test('Tutor routes map upstream 503 UNAVAILABLE errors to friendly messages', as
     server.close();
   }
 });
+
+test('Tutor /homework-scan and /read-along validate inputs and return structured Socratic and fluency results', async () => {
+  const baseProviders = createMockProviders();
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/tutor',
+    createTutorRouter({
+      providers: {
+        ...baseProviders,
+        transcription: {
+          async transcribeAudio() {
+            return 'The sunny morning begins with fresh air and song';
+          },
+        },
+      },
+      verifyFamilyAccess: async () => ({
+        allowed: true,
+        child: {
+          id: 'epiphany',
+          ownerId: 'parent-wave23-uid',
+          name: 'Epiphany',
+          age: 9,
+          primaryLevel: 'Primary 4',
+          gradeLevel: 'Grade 4',
+          learningTrack: 'Core Fluency',
+          speechMode: 'patient_turn',
+          pauseToleranceMs: 3000,
+          readingSpeed: 'steady',
+          visualSupportLevel: 'balanced',
+          avatarKey: 'epiphany',
+          favoriteSubjects: ['Mathematics'],
+          parentGuidanceNote: '',
+          lastTopicSummary: '',
+          starsEarned: 5,
+          sessionsCompleted: 2,
+          sortOrder: 0,
+        },
+      }),
+      authMiddleware: (req, _res, next) => {
+        (req as AuthenticatedRequest).authUser = {
+          uid: 'parent-wave23-uid',
+          email: 'parent@example.com',
+          idToken: 'mock-token',
+        };
+        next();
+      },
+    })
+  );
+
+  const { server, baseUrl } = await startTestServer(app);
+  try {
+    const scanOk = await fetch(`${baseUrl}/api/tutor/homework-scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        childId: 'epiphany',
+        imageBase64: '/9j/4AAQ',
+        mimeType: 'image/jpeg',
+        subjectHint: 'Algebra & Linear Equations',
+      }),
+    });
+    assert.equal(scanOk.status, 200);
+    const scanJson = (await scanOk.json()) as {
+      detectedTopic: string;
+      firstSocraticQuestion: string;
+      stepHints: string[];
+    };
+    assert.equal(scanJson.detectedTopic, 'Two-Step Linear Equations');
+    assert.ok(scanJson.firstSocraticQuestion.includes('isolate 2x'));
+    assert.equal(scanJson.stepHints.length, 2);
+
+    const readRes = await fetch(`${baseUrl}/api/tutor/read-along`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        childId: 'epiphany',
+        passageId: 'ra-p1',
+        targetText: 'The sunny morning begins with fresh air and song',
+        spokenText: 'The sunny morning begins with fresh air and song',
+        durationSec: 12,
+      }),
+    });
+    assert.equal(readRes.status, 200);
+    const readJson = (await readRes.json()) as {
+      accuracyPct: number;
+      wcpm: number;
+      earnedFluencyBadge: boolean;
+    };
+    assert.equal(readJson.accuracyPct, 100);
+    assert.equal(readJson.earnedFluencyBadge, true);
+    assert.ok(readJson.wcpm > 0);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 
 
