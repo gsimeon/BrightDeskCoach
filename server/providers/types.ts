@@ -1,6 +1,7 @@
 import {
   ChildProfile,
   CoachingLanguage,
+  CoachPersonaId,
   CurriculumFramework,
   HomeworkScanResponse,
   LevelBand,
@@ -9,6 +10,7 @@ import {
   StageCard,
   TutorTurnMessage,
   TutorTurnResponse,
+  VoiceIntonation,
 } from '../../src/types';
 
 export interface CurriculumUnitContext {
@@ -25,6 +27,8 @@ export interface TutorTurnRequestParams {
   topic: string;
   coachingLanguage: CoachingLanguage;
   curriculumFramework?: CurriculumFramework;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   curriculumUnit?: CurriculumUnitContext | null;
   isMasteryCheck: boolean;
   history: TutorTurnMessage[];
@@ -56,6 +60,7 @@ export interface TutorTextProvider {
     child: ChildProfile;
     subject: string;
     topic: string;
+    coachPersona?: CoachPersonaId;
     transcript: TutorTurnMessage[];
   }) => Promise<SessionSummaryResponse>;
 }
@@ -75,10 +80,16 @@ export interface SpeechSynthesisProvider {
   streamSpeechPcm: (params: {
     text: string;
     readingSpeed: ReadingSpeed;
+    coachPersona?: CoachPersonaId;
+    voiceIntonation?: VoiceIntonation;
+    coachingLanguage?: CoachingLanguage;
   }) => AsyncIterable<string>;
   synthesizeSpeechWav: (params: {
     text: string;
     readingSpeed: ReadingSpeed;
+    coachPersona?: CoachPersonaId;
+    voiceIntonation?: VoiceIntonation;
+    coachingLanguage?: CoachingLanguage;
   }) => Promise<string>;
 }
 
@@ -88,6 +99,8 @@ export interface LiveVoiceProvider {
     subject: string;
     topic: string;
     coachingLanguage: CoachingLanguage;
+    coachPersona?: CoachPersonaId;
+    voiceIntonation?: VoiceIntonation;
     curriculumUnit?: CurriculumUnitContext | null;
     isMasteryCheck: boolean;
     callbacks: LiveVoiceConnectCallbacks;
@@ -103,6 +116,8 @@ export interface HomeworkVisionProvider {
     questionNote?: string;
     coachingLanguage?: CoachingLanguage;
     curriculumFramework?: CurriculumFramework;
+    coachPersona?: CoachPersonaId;
+    voiceIntonation?: VoiceIntonation;
   }) => Promise<HomeworkScanResponse>;
 }
 

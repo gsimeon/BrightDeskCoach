@@ -14,6 +14,12 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
+import {
+  COACH_PERSONAS,
+  COACH_PERSONA_LIST,
+  VOICE_INTONATION_LIST,
+  getEffectiveTeacherSettings,
+} from '../data/coachPersonas';
 import { AVATAR_PRESET_OPTIONS, formatClassLevel } from '../data/curriculum';
 import {
   CURRICULUM_FRAMEWORK_OPTIONS,
@@ -22,16 +28,19 @@ import {
   decodeAssignedTopicEntry,
   LEVEL_PRESET_OPTIONS,
 } from '../data/curriculumCatalog';
+import { pickBrowserVoiceForTeacher } from '../lib/audioEngine';
 import { CreateChildInput } from '../lib/firebase';
 import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
 import {
   ChildProfile,
   CoachingSession,
+  CoachPersonaId,
   CurriculumFramework,
   CurriculumLabelMode,
   ReadingSpeed,
   SpeechMode,
   VisualSupportLevel,
+  VoiceIntonation,
 } from '../types';
 import { ChildAvatar } from './ChildAvatar';
 
@@ -41,6 +50,12 @@ interface FamilyLauncherProps {
   sessions?: CoachingSession[];
   labelMode: CurriculumLabelMode;
   curriculumFramework?: CurriculumFramework;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
+  onChangeFamilyTeacherPrefs?: (
+    coachPersona: CoachPersonaId,
+    voiceIntonation: VoiceIntonation
+  ) => void;
   onChangeLabelMode: (mode: CurriculumLabelMode) => void;
   onSelectChild: (child: ChildProfile) => void;
   onLaunchTarget?: (
@@ -58,6 +73,9 @@ export function FamilyLauncher({
   sessions = [],
   labelMode,
   curriculumFramework = 'nerdc',
+  coachPersona,
+  voiceIntonation,
+  onChangeFamilyTeacherPrefs,
   onChangeLabelMode,
   onSelectChild,
   onLaunchTarget,
@@ -81,7 +99,32 @@ export function FamilyLauncher({
   const [visualSupportDraft, setVisualSupportDraft] =
     useState<VisualSupportLevel>('high_visual');
   const [avatarDraft, setAvatarDraft] = useState<string>(AVATAR_PRESET_OPTIONS[0].key);
+  const [childTeacherDraft, setChildTeacherDraft] = useState<CoachPersonaId | ''>('');
+  const [childIntonationDraft, setChildIntonationDraft] = useState<VoiceIntonation | ''>('');
   const [guidanceDraft, setGuidanceDraft] = useState('');
+
+  const { persona: activeTeacher, intonation: activeIntonation } =
+    getEffectiveTeacherSettings({ coachPersona, voiceIntonation });
+
+  function handlePreviewActiveTeacherVoice() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(activeTeacher.sampleGreeting);
+      utterance.lang = activeIntonation.bcp47Locale;
+      utterance.pitch = activeTeacher.voicePitch;
+      utterance.rate = activeTeacher.voiceRateMultiplier * 0.96;
+      const v = pickBrowserVoiceForTeacher({
+        preferredLang: activeIntonation.bcp47Locale,
+        isNigerian: activeIntonation.isNigerian,
+        preferFemaleVoice: activeTeacher.preferFemaleVoice,
+      });
+      if (v) utterance.voice = v;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // ignore speech synthesis availability errors
+    }
+  }
 
   const activeFrameworkOption =
     CURRICULUM_FRAMEWORK_OPTIONS.find((f) => f.id === curriculumFramework) ??
@@ -120,10 +163,14 @@ export function FamilyLauncher({
         readingSpeed: readingSpeedDraft,
         visualSupportLevel: visualSupportDraft,
         avatarKey: avatarDraft,
+        ...(childTeacherDraft ? { coachPersona: childTeacherDraft } : {}),
+        ...(childIntonationDraft ? { voiceIntonation: childIntonationDraft } : {}),
         parentGuidanceNote: guidanceDraft.trim(),
       });
       setNameDraft('');
       setGuidanceDraft('');
+      setChildTeacherDraft('');
+      setChildIntonationDraft('');
       setShowAddForm(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save learner profile.');
@@ -160,12 +207,12 @@ export function FamilyLauncher({
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight text-balance">
               {isOnboardingEmpty
                 ? 'Welcome — set up your family learning desk'
-                : 'Who is learning with Coach Sunny today?'}
+                : `Who is learning with ${activeTeacher.displayName} today?`}
             </h1>
             <p className="text-base text-slate-600 max-w-2xl leading-relaxed">
-              Coach Sunny adapts speaking pace, visual support, and curriculum level to each
-              learner profile you create, listens patiently when they answer out loud, and tracks
-              effort alongside verified mastery.
+              {activeTeacher.displayName} ({activeIntonation.shortLabel}) adapts speaking pace,
+              visual support, and curriculum level to each learner profile you create, listens
+              patiently when they answer out loud, and tracks effort alongside verified mastery.
             </p>
           </div>
 
@@ -264,29 +311,99 @@ export function FamilyLauncher({
           )}
         </div>
 
-        {/* Coach Sunny Portrait Card */}
-        <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col items-center lg:items-start gap-5 bg-[#FAFBFD] border border-slate-200 rounded-2xl p-6">
-          <ChildAvatar
-            avatarKey="coach"
-            name="Coach Sunny"
-            className="w-24 h-24 sm:w-28 sm:h-28"
-          />
-          <div className="space-y-2 text-center sm:text-left">
-            <h2 className="font-display text-lg font-semibold text-slate-900">Coach Sunny</h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Friendly personal teacher for every learner in your family — ready with patient
-              voice guidance and read-aloud encouragement.
-            </p>
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs text-slate-500 pt-1">
-              <span className="inline-flex items-center gap-1">
+        {/* Active Teacher & Voice Intonation Switcher Card */}
+        <div className="lg:col-span-4 flex flex-col justify-between gap-4 bg-[#FAFBFD] border border-slate-200 rounded-2xl p-6">
+          <div className="flex items-start gap-4">
+            <ChildAvatar
+              avatarKey={activeTeacher.avatarKey}
+              name={activeTeacher.displayName}
+              className="w-20 h-20 shrink-0"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-semibold text-slate-900">
+                  {activeTeacher.displayName}
+                </h2>
+                <span
+                  className={`text-[11px] font-semibold ${
+                    activeTeacher.isNigerianVersion ? 'text-emerald-700' : 'text-sky-700'
+                  }`}
+                >
+                  {activeTeacher.regionLabel}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {activeTeacher.description}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-3 border-t border-slate-200/80">
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Choose Teacher
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {COACH_PERSONA_LIST.map((p) => {
+                  const selected = p.id === activeTeacher.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeFamilyTeacherPrefs?.(p.id, p.defaultIntonation)
+                      }
+                      className={`px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-white border-slate-200 text-slate-800 hover:border-sky-300'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold truncate">{p.displayName}</div>
+                      <div
+                        className={`text-[10px] truncate ${
+                          selected ? 'text-emerald-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {p.isNigerianVersion ? 'Nigerian' : 'Global'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex-1 min-w-[160px] space-y-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Voice Intonation
+                </label>
+                <select
+                  aria-label="Family voice intonation"
+                  value={activeIntonation.id}
+                  onChange={(e) =>
+                    onChangeFamilyTeacherPrefs?.(
+                      activeTeacher.id,
+                      e.target.value as VoiceIntonation
+                    )
+                  }
+                  className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-sky-500"
+                >
+                  {VOICE_INTONATION_LIST.map((inton) => (
+                    <option key={inton.id} value={inton.id}>
+                      {inton.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={handlePreviewActiveTeacherVoice}
+                className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-sky-50 border border-slate-200 text-sky-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
                 <Volume2 className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-                Audio Read-Aloud
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1">
-                <Mic className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                Voice Interactive
-              </span>
+                <span>Preview Voice</span>
+              </button>
             </div>
           </div>
         </div>
@@ -433,6 +550,52 @@ export function FamilyLauncher({
                   {AVATAR_PRESET_OPTIONS.map((a) => (
                     <option key={a.key} value={a.key}>
                       {a.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Preferred Teacher (Optional)
+                </label>
+                <select
+                  value={childTeacherDraft}
+                  onChange={(e) => {
+                    const next = e.target.value as CoachPersonaId | '';
+                    setChildTeacherDraft(next);
+                    if (next && !childIntonationDraft) {
+                      setChildIntonationDraft(COACH_PERSONAS[next].defaultIntonation);
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value="">Family Default ({activeTeacher.displayName})</option>
+                  {COACH_PERSONA_LIST.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.displayName} ({p.regionLabel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Voice Intonation (Optional)
+                </label>
+                <select
+                  value={childIntonationDraft}
+                  onChange={(e) =>
+                    setChildIntonationDraft(e.target.value as VoiceIntonation | '')
+                  }
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                >
+                  <option value="">Family Default ({activeIntonation.shortLabel})</option>
+                  {VOICE_INTONATION_LIST.map((inton) => (
+                    <option key={inton.id} value={inton.id}>
+                      {inton.label}
                     </option>
                   ))}
                 </select>

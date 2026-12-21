@@ -25,12 +25,15 @@ import {
   validateAndSanitizeChild,
   validateAudioPayload,
   validateCoachingLanguage,
+  validateCoachPersona,
   validateCurriculumFramework,
   validateCurriculumUnitContext,
   validateHistory,
   validateImagePayload,
   validateReadingSpeed,
+  validateVoiceIntonation,
 } from '../validation';
+import { resolveCoachPersona, resolveVoiceIntonation } from '../../src/data/coachPersonas';
 
 function extractRequestedChildId(body: Record<string, unknown>): string {
   if (typeof body.childId === 'string' && body.childId.trim()) {
@@ -99,14 +102,14 @@ function resolveUpstreamErrorResponse(
   if (parseTtsRateLimitDelayMs(err) !== null) {
     return {
       statusCode: 429,
-      userMessage: 'Coach Sunny needs a short breather — please wait a few seconds and try again.',
+      userMessage: 'Your BrightDesk teacher needs a short breather — please wait a few seconds and try again.',
       isTransient: true,
     };
   }
   if (isTransientUnavailableError(err)) {
     return {
       statusCode: 503,
-      userMessage: 'Coach Sunny is busy right now due to high demand — please try again in a few seconds.',
+      userMessage: 'Your BrightDesk teacher is busy right now due to high demand — please try again in a few seconds.',
       isTransient: true,
     };
   }
@@ -270,6 +273,12 @@ export function createTutorRouter({
         });
       };
 
+      const coachPersona = validateCoachPersona(body.coachPersona ?? child.coachPersona);
+      const voiceIntonation = validateVoiceIntonation(
+        body.voiceIntonation ?? child.voiceIntonation,
+        resolveVoiceIntonation(undefined, resolveCoachPersona(coachPersona)).id
+      );
+
       const dispatchSingleTts = (replyText: string) => {
         const clean = replyText.trim().slice(0, MAX_TTS_TEXT_LENGTH);
         if (!clean || ttsDispatched || clientDisconnected) return;
@@ -287,6 +296,9 @@ export function createTutorRouter({
           providers.speech.streamSpeechPcm({
             text: clean,
             readingSpeed: child.readingSpeed,
+            coachPersona,
+            voiceIntonation,
+            coachingLanguage,
           })
         );
         ttsSignal.notify?.();
@@ -339,6 +351,8 @@ export function createTutorRouter({
         topic,
         coachingLanguage,
         curriculumFramework,
+        coachPersona,
+        voiceIntonation,
         curriculumUnit,
         isMasteryCheck,
         history,
@@ -431,7 +445,7 @@ export function createTutorRouter({
         res.end();
       }
     } catch (error) {
-      const mapped = resolveUpstreamErrorResponse(error, 'Unable to reach Coach Sunny.');
+      const mapped = resolveUpstreamErrorResponse(error, 'Unable to reach your BrightDesk teacher.');
       if (mapped.isTransient) {
         console.warn('Respond-stream transient upstream notice:', mapped.statusCode);
       } else {
@@ -460,6 +474,7 @@ export function createTutorRouter({
     const body = (req.body ?? {}) as Record<string, unknown>;
     const text = sanitizePlainText(body.text, MAX_TTS_TEXT_LENGTH);
     const readingSpeed = validateReadingSpeed(body.readingSpeed);
+    const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
     const optionalChildId =
       typeof body.childId === 'string' && body.childId.trim()
         ? body.childId.trim()
@@ -518,7 +533,19 @@ export function createTutorRouter({
         return;
       }
 
-      for await (const data of providers.speech.streamSpeechPcm({ text, readingSpeed })) {
+      const coachPersona = validateCoachPersona(body.coachPersona ?? access.child?.coachPersona);
+      const voiceIntonation = validateVoiceIntonation(
+        body.voiceIntonation ?? access.child?.voiceIntonation,
+        resolveVoiceIntonation(undefined, resolveCoachPersona(coachPersona)).id
+      );
+
+      for await (const data of providers.speech.streamSpeechPcm({
+        text,
+        readingSpeed,
+        coachPersona,
+        voiceIntonation,
+        coachingLanguage,
+      })) {
         if (clientDisconnected) break;
         if (data) {
           sentAudioChunk = true;
@@ -680,12 +707,20 @@ export function createTutorRouter({
         return;
       }
 
+      const coachPersona = validateCoachPersona(body.coachPersona ?? child.coachPersona);
+      const voiceIntonation = validateVoiceIntonation(
+        body.voiceIntonation ?? child.voiceIntonation,
+        resolveVoiceIntonation(undefined, resolveCoachPersona(coachPersona)).id
+      );
+
       const parsed = await providers.text.generateStructuredTurn({
         child,
         subject,
         topic,
         coachingLanguage,
         curriculumFramework,
+        coachPersona,
+        voiceIntonation,
         curriculumUnit,
         isMasteryCheck,
         history,
@@ -757,7 +792,19 @@ export function createTutorRouter({
         return;
       }
 
-      const audioBase64 = await providers.speech.synthesizeSpeechWav({ text, readingSpeed });
+      const coachPersona = validateCoachPersona(body.coachPersona ?? access.child?.coachPersona);
+      const voiceIntonation = validateVoiceIntonation(
+        body.voiceIntonation ?? access.child?.voiceIntonation,
+        resolveVoiceIntonation(undefined, resolveCoachPersona(coachPersona)).id
+      );
+      const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
+      const audioBase64 = await providers.speech.synthesizeSpeechWav({
+        text,
+        readingSpeed,
+        coachPersona,
+        voiceIntonation,
+        coachingLanguage,
+      });
       res.json({ audioBase64, mimeType: 'audio/wav' });
     } catch (error) {
       const rateDelayMs = parseTtsRateLimitDelayMs(error);
@@ -886,7 +933,10 @@ export function createTutorRouter({
         receiptTokens: body.receiptTokens,
       });
 
-      let highlightSummary = `${child.name} practiced ${topic} with Coach Sunny.`;
+      const coachPersona = validateCoachPersona(body.coachPersona ?? child.coachPersona);
+      const teacherName = resolveCoachPersona(coachPersona).displayName;
+
+      let highlightSummary = `${child.name} practiced ${topic} with ${teacherName}.`;
       let nextStepTip = `Continue exploring ${subject} next session.`;
       let starsAwarded = Math.max(1, Math.min(50, Math.round(Number(body.effortStars) || 1)));
 
@@ -896,6 +946,7 @@ export function createTutorRouter({
             child,
             subject,
             topic,
+            coachPersona,
             transcript,
           });
           highlightSummary = summary.highlightSummary || highlightSummary;
@@ -965,10 +1016,12 @@ export function createTutorRouter({
         return;
       }
 
+      const coachPersona = validateCoachPersona(body.coachPersona ?? child.coachPersona);
       const summary = await providers.text.summarizeSession({
         child,
         subject,
         topic,
+        coachPersona,
         transcript,
       });
       res.json(summary);
@@ -1042,6 +1095,11 @@ export function createTutorRouter({
       const questionNote = sanitizePlainText(body.questionNote, 240) || undefined;
       const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
       const curriculumFramework = validateCurriculumFramework(body.curriculumFramework);
+      const coachPersona = validateCoachPersona(body.coachPersona ?? child.coachPersona);
+      const voiceIntonation = validateVoiceIntonation(
+        body.voiceIntonation ?? child.voiceIntonation,
+        resolveVoiceIntonation(undefined, resolveCoachPersona(coachPersona)).id
+      );
 
       const scanResult = await providers.vision.analyzeHomeworkImage({
         child,
@@ -1051,6 +1109,8 @@ export function createTutorRouter({
         questionNote,
         coachingLanguage,
         curriculumFramework,
+        coachPersona,
+        voiceIntonation,
       });
       res.json(scanResult);
     } catch (error) {

@@ -1,8 +1,10 @@
 import type {
   ChildProfile,
+  CoachPersonaId,
   ReadingSpeed,
   SpeechMode,
   VisualSupportLevel,
+  VoiceIntonation,
 } from '../../src/types';
 import type { ServerFirebaseConfig } from '../auth';
 import { sanitizePlainText } from '../validation';
@@ -78,6 +80,22 @@ export function parseAuthoritativeChildProfile(
 
   const favoriteSubjects = readStringArray(fields.favoriteSubjects, 8, 60);
   const earnedBadges = readStringArray(fields.earnedBadges, 20, 40);
+  const rawPersona = fields.coachPersona?.stringValue;
+  const coachPersona: CoachPersonaId | undefined =
+    rawPersona === 'aunty_ada' ||
+    rawPersona === 'uncle_tunde' ||
+    rawPersona === 'malam_musa' ||
+    rawPersona === 'coach_sunny'
+      ? rawPersona
+      : undefined;
+  const rawIntonation = fields.voiceIntonation?.stringValue;
+  const voiceIntonation: VoiceIntonation | undefined =
+    rawIntonation === 'nigerian_warm' ||
+    rawIntonation === 'nigerian_crisp' ||
+    rawIntonation === 'british_clear' ||
+    rawIntonation === 'neutral_global'
+      ? rawIntonation
+      : undefined;
 
   return {
     id: childId,
@@ -92,6 +110,8 @@ export function parseAuthoritativeChildProfile(
     readingSpeed,
     visualSupportLevel,
     avatarKey: sanitizePlainText(fields.avatarKey?.stringValue, 40) || 'paracleta',
+    ...(coachPersona ? { coachPersona } : {}),
+    ...(voiceIntonation ? { voiceIntonation } : {}),
     favoriteSubjects: favoriteSubjects.length > 0 ? favoriteSubjects : ['Reading'],
     parentGuidanceNote: sanitizePlainText(fields.parentGuidanceNote?.stringValue, 500),
     lastTopicSummary: sanitizePlainText(fields.lastTopicSummary?.stringValue, 400),

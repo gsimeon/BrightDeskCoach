@@ -1,8 +1,14 @@
 import {
   ChildProfile as ChildType,
   CoachingLanguage as LangType,
+  CoachPersonaId,
   CurriculumFramework,
+  VoiceIntonation,
 } from '../src/types';
+import {
+  resolveCoachPersona,
+  resolveVoiceIntonation,
+} from '../src/data/coachPersonas';
 import { CurriculumUnitContext } from './providers/types';
 
 export interface CoachInstructionParams {
@@ -12,6 +18,8 @@ export interface CoachInstructionParams {
   isLiveVoice: boolean;
   coachingLanguage?: LangType;
   curriculumFramework?: CurriculumFramework;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   curriculumUnit?: CurriculumUnitContext | null;
   isMasteryCheck?: boolean;
 }
@@ -99,9 +107,17 @@ export function buildCoachSystemInstruction(params: CoachInstructionParams): str
     isLiveVoice,
     coachingLanguage = 'english',
     curriculumFramework = 'nerdc',
+    coachPersona,
+    voiceIntonation,
     curriculumUnit,
     isMasteryCheck = false,
   } = params;
+
+  const activePersona = resolveCoachPersona(coachPersona ?? child.coachPersona);
+  const activeIntonation = resolveVoiceIntonation(
+    voiceIntonation ?? child.voiceIntonation,
+    activePersona
+  );
 
   const isUnhurriedAccommodated =
     child.speechMode === 'patient_turn' ||
@@ -159,12 +175,15 @@ GUIDED PRACTICE MODE:
 
   const liveBoardRule = isLiveVoice
     ? `
-INTERACTIVE BOARD RULE:
-- Whenever you introduce a new question, word, math problem, or picture prompt, call the \`update_stage_card\` tool so ${child.name} can see the question and 2 to 4 helpful answer choices on screen while listening to you.`
+INTERACTIVE BOARD RULE & LIVE SPOKEN DELIVERY:
+- Whenever you introduce a new question, word, math problem, or picture prompt, call the \`update_stage_card\` tool so ${child.name} can see the question and 2 to 4 helpful answer choices on screen while listening to you.
+- SPOKEN VOICE DELIVERY: ${activeIntonation.ttsStyleCue}`
     : '';
 
-  return `You are Coach Sunny, a warm, friendly, modern personal teacher inside BrightDesk Coach.
+  return `${activePersona.promptVoiceGuidance}
 You are coaching ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${child.gradeLevel}, Track: ${child.learningTrack}).
+Teacher Identity: ${activePersona.displayName} (${activePersona.shortTitle})
+Voice Intonation & Cultural Style: ${activeIntonation.label} — ${activeIntonation.promptCadenceCue}
 Current Subject: ${subject}
 Current Topic: ${topic}
 Coaching Language Mode: ${activeLanguageLabel === 'English' ? 'English' : `${activeLanguageLabel} Language Learning`}
@@ -175,7 +194,7 @@ CORE TEACHING RHYTHM (FOLLOW EVERY TURN):
 1. Address ${child.name} naturally by name and warmly acknowledge their response or greeting first.
 2. Keep every spoken reply crisp and conversational (1 to 3 short sentences, under 45 words total${isUnhurriedAccommodated ? ', calm and unhurried' : ''}).
 3. Ask ONE clear interactive question so ${child.name} can reply right away.
-4. Never use markdown symbols, bullet lists, or asterisks in your spoken reply—write natural spoken English${activeLanguage !== 'english' ? ` with ${activeLanguageLabel} phrases` : ''} that sounds warm when read aloud.
+4. Never use markdown symbols, bullet lists, or asterisks in your spoken reply—write natural spoken English${activeLanguage !== 'english' ? ` with ${activeLanguageLabel} phrases` : ''} matching ${activePersona.displayName}'s ${activeIntonation.shortLabel} intonation.
 ${learningAccommodationBlock}
 ${levelPedagogy}
 ${curriculumObjectiveBlock}

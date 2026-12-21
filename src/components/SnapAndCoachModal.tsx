@@ -1,13 +1,23 @@
 import { ChangeEvent, useState } from 'react';
 import { Camera, CheckCircle2, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import { getAuthIdToken } from '../lib/firebase';
-import { ChildProfile, CoachingLanguage, CurriculumFramework, HomeworkScanResponse } from '../types';
+import {
+  ChildProfile,
+  CoachingLanguage,
+  CoachPersonaId,
+  CurriculumFramework,
+  HomeworkScanResponse,
+  VoiceIntonation,
+} from '../types';
 
 interface SnapAndCoachModalProps {
   child: ChildProfile;
   defaultSubject: string;
   coachingLanguage: CoachingLanguage;
   curriculumFramework: CurriculumFramework;
+  coachName?: string;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   onClose: () => void;
   onApplyScanToStudio: (scan: HomeworkScanResponse) => void;
 }
@@ -49,6 +59,9 @@ export function SnapAndCoachModal({
   defaultSubject,
   coachingLanguage,
   curriculumFramework,
+  coachName = 'Aunty Ada',
+  coachPersona,
+  voiceIntonation,
   onClose,
   onApplyScanToStudio,
 }: SnapAndCoachModalProps) {
@@ -95,6 +108,8 @@ export function SnapAndCoachModal({
           questionNote: questionNote.trim() || undefined,
           coachingLanguage,
           curriculumFramework,
+          coachPersona,
+          voiceIntonation,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as HomeworkScanResponse & {
@@ -129,7 +144,7 @@ export function SnapAndCoachModal({
                 Snap &amp; Coach Homework Helper
               </h2>
               <p className="text-xs text-slate-500">
-                Upload a photo of a worksheet or handwritten steps. Coach Sunny checks work and asks a guiding first question — never giving away answers.
+                Upload a photo of a worksheet or handwritten steps. {coachName} checks work and asks a guiding first question — never giving away answers.
               </p>
             </div>
           </div>
@@ -176,7 +191,7 @@ export function SnapAndCoachModal({
             type="text"
             value={questionNote}
             onChange={(e) => setQuestionNote(e.target.value)}
-            placeholder="Which part would you like Coach Sunny to look at?"
+            placeholder={`Which part would you like ${coachName} to look at?`}
             className="w-full px-3.5 py-2.5 text-sm bg-[#FAFBFD] border border-slate-200 rounded-xl"
           />
         </div>
@@ -199,7 +214,7 @@ export function SnapAndCoachModal({
             ) : (
               <Sparkles className="w-4 h-4" />
             )}
-            <span>{scanning ? 'Inspecting Worksheet...' : 'Analyze with Coach Sunny'}</span>
+            <span>{scanning ? 'Inspecting Worksheet...' : `Analyze with ${coachName}`}</span>
           </button>
         </div>
 
@@ -209,7 +224,7 @@ export function SnapAndCoachModal({
               {scanResult.detectedSubject} · {scanResult.detectedTopic}
             </div>
             <p className="text-sm text-slate-800">
-              <strong className="font-semibold">What Coach Sunny noticed:</strong>{' '}
+              <strong className="font-semibold">What {coachName} noticed:</strong>{' '}
               {scanResult.studentWorkObservation}
             </p>
             <p className="text-sm text-emerald-950">{scanResult.gentleDiagnosis}</p>

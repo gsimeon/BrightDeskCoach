@@ -183,3 +183,51 @@ export async function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+export function pickBrowserVoiceForTeacher(params: {
+  preferredLang: string;
+  isNigerian: boolean;
+  preferFemaleVoice: boolean;
+}): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices || voices.length === 0) return null;
+
+  const lowerLang = params.preferredLang.toLowerCase();
+  const baseLang = lowerLang.split('-')[0];
+  const femaleHint = /(female|ada|clara|samantha|victoria|kate|libby|sonia|natasha|hazel|susan|moira|karen|tessa|fiona|serena|neerja|zia|kore|zephyr)/i;
+  const maleHint = /(male|tunde|musa|daniel|george|ryan|oliver|thomas|arthur|alex|david|mark|james|charon|fenrir)/i;
+
+  const scoreVoice = (v: SpeechSynthesisVoice): number => {
+    const vLang = (v.lang || '').toLowerCase();
+    const vName = (v.name || '').toLowerCase();
+    let score = 0;
+
+    if (vLang === lowerLang) score += 100;
+    else if (params.isNigerian && vLang === 'en-ng') score += 100;
+    else if (params.isNigerian && (vLang === 'en-gh' || vLang === 'en-ke' || vLang === 'en-za' || vLang === 'en-gb')) {
+      score += 75;
+    } else if (vLang.startsWith(baseLang)) {
+      score += 40;
+    } else {
+      return -10;
+    }
+
+    if (params.preferFemaleVoice && femaleHint.test(vName)) score += 20;
+    if (!params.preferFemaleVoice && maleHint.test(vName)) score += 20;
+    if (vName.includes('google') || vName.includes('natural')) score += 10;
+    return score;
+  };
+
+  let bestVoice: SpeechSynthesisVoice | null = null;
+  let bestScore = -1;
+  for (const voice of voices) {
+    const sc = scoreVoice(voice);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestVoice = voice;
+    }
+  }
+  return bestVoice;
+}
+

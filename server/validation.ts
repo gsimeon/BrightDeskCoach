@@ -2,11 +2,13 @@ import { CURRICULUM_CATALOG } from '../src/data/curriculumCatalog';
 import {
   ChildProfile,
   CoachingLanguage,
+  CoachPersonaId,
   CurriculumFramework,
   ReadingSpeed,
   SpeechMode,
   TutorTurnMessage,
   VisualSupportLevel,
+  VoiceIntonation,
 } from '../src/types';
 
 export const MAX_AUDIO_BASE64_LENGTH = 4_000_000; // ~3 MB binary audio
@@ -67,6 +69,36 @@ export function validateCurriculumFramework(value: unknown): CurriculumFramework
     return value;
   }
   return 'nerdc';
+}
+
+export function validateCoachPersona(
+  value: unknown,
+  fallback: CoachPersonaId = 'aunty_ada'
+): CoachPersonaId {
+  if (
+    value === 'aunty_ada' ||
+    value === 'uncle_tunde' ||
+    value === 'malam_musa' ||
+    value === 'coach_sunny'
+  ) {
+    return value;
+  }
+  return fallback;
+}
+
+export function validateVoiceIntonation(
+  value: unknown,
+  fallback: VoiceIntonation = 'nigerian_warm'
+): VoiceIntonation {
+  if (
+    value === 'nigerian_warm' ||
+    value === 'nigerian_crisp' ||
+    value === 'british_clear' ||
+    value === 'neutral_global'
+  ) {
+    return value;
+  }
+  return fallback;
 }
 
 export function validateReadingSpeed(value: unknown): ReadingSpeed {
@@ -134,6 +166,12 @@ export function validateAndSanitizeChild(
     readingSpeed,
     visualSupportLevel,
     avatarKey: sanitizePlainText(obj.avatarKey, 40) || 'paracleta',
+    ...(typeof obj.coachPersona === 'string'
+      ? { coachPersona: validateCoachPersona(obj.coachPersona) }
+      : {}),
+    ...(typeof obj.voiceIntonation === 'string'
+      ? { voiceIntonation: validateVoiceIntonation(obj.voiceIntonation) }
+      : {}),
     favoriteSubjects: favoriteSubjects.length > 0 ? favoriteSubjects : ['Reading'],
     parentGuidanceNote: sanitizePlainText(obj.parentGuidanceNote, 500),
     lastTopicSummary: sanitizePlainText(obj.lastTopicSummary, 400),

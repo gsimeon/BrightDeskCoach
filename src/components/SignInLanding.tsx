@@ -1,5 +1,13 @@
+import { useState } from 'react';
 import { Mic, ShieldCheck, Sparkles, Volume2 } from 'lucide-react';
+import {
+  COACH_PERSONAS,
+  COACH_PERSONA_LIST,
+  VOICE_INTONATIONS,
+} from '../data/coachPersonas';
 import { DEMO_CHILDREN_SEED } from '../data/curriculum';
+import { pickBrowserVoiceForTeacher } from '../lib/audioEngine';
+import { CoachPersonaId } from '../types';
 import { ChildAvatar } from './ChildAvatar';
 
 interface SignInLandingProps {
@@ -9,21 +17,45 @@ interface SignInLandingProps {
 }
 
 export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingProps) {
+  const [previewPersonaId, setPreviewPersonaId] = useState<CoachPersonaId>('aunty_ada');
+  const activePersona = COACH_PERSONAS[previewPersonaId];
+  const activeIntonation = VOICE_INTONATIONS[activePersona.defaultIntonation];
+
+  function handlePreviewTeacherVoice() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(activePersona.sampleGreeting);
+      u.lang = activeIntonation.bcp47Locale;
+      u.pitch = activePersona.voicePitch;
+      u.rate = activePersona.voiceRateMultiplier * 0.96;
+      const v = pickBrowserVoiceForTeacher({
+        preferredLang: activeIntonation.bcp47Locale,
+        isNigerian: activeIntonation.isNigerian,
+        preferFemaleVoice: activePersona.preferFemaleVoice,
+      });
+      if (v) u.voice = v;
+      window.speechSynthesis.speak(u);
+    } catch {
+      // ignore speech synthesis availability errors
+    }
+  }
+
   return (
     <main className="max-w-7xl mx-auto px-6 py-12 space-y-12">
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-8 sm:p-10 flex flex-col justify-between space-y-8">
           <div className="space-y-4">
             <div className="text-xs font-semibold text-sky-700 tracking-wide">
-              Personal AI Family Tutor <span aria-hidden="true">·</span> Nursery through Senior Secondary (SSS)
+              Personal AI Family Tutor <span aria-hidden="true">·</span> Nigerian &amp; Global Teachers <span aria-hidden="true">·</span> Nursery to SSS
             </div>
             <h1 className="font-display text-3xl sm:text-5xl font-bold text-slate-900 tracking-tight leading-tight text-balance">
-              One warm coach, tailored to every learner in your family.
+              Choose your family&apos;s teacher and voice intonation.
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              Coach Sunny greets each child by name, speaks aloud clearly, listens with unlimited
-              patience for slower speakers, and adapts across Nursery, Primary, JSS, SSS, and
-              world languages.
+              Learn in our Nigerian Version with Aunty Ada, Uncle Tunde, and Malam Musa—speaking in
+              authentic Nigerian classroom cadence, Yoruba, Igbo, and Hausa alongside WAEC, BECE,
+              and global curricula—or switch to Coach Sunny anytime.
             </p>
           </div>
 
@@ -51,7 +83,7 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1.5">
                 <Volume2 className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                Natural Read-Aloud
+                Nigerian &amp; Global Intonations
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1.5">
@@ -63,13 +95,58 @@ export function SignInLanding({ signingIn, errorMsg, onSignIn }: SignInLandingPr
         </div>
 
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-8 flex flex-col justify-between gap-6">
-          <div className="flex items-center gap-4">
-            <ChildAvatar avatarKey="coach" name="Coach Sunny" className="w-24 h-24" />
-            <div className="space-y-1">
-              <h2 className="font-display text-xl font-bold text-slate-900">Meet Coach Sunny</h2>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Patient, encouraging, and ready for each learner profile you create.
-              </p>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {COACH_PERSONA_LIST.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPreviewPersonaId(p.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    previewPersonaId === p.id
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-[#FAFBFD] border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  {p.displayName}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-4">
+              <ChildAvatar
+                avatarKey={activePersona.avatarKey}
+                name={activePersona.displayName}
+                className="w-24 h-24"
+              />
+              <div className="space-y-1 min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-xl font-bold text-slate-900">
+                    {activePersona.displayName}
+                  </h2>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      activePersona.isNigerianVersion ? 'text-emerald-700' : 'text-sky-700'
+                    }`}
+                  >
+                    {activePersona.regionLabel}
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-slate-500">
+                  {activeIntonation.label}
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {activePersona.description}
+                </p>
+                <button
+                  type="button"
+                  onClick={handlePreviewTeacherVoice}
+                  className="mt-1 px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                  <span>Preview {activePersona.displayName}</span>
+                </button>
+              </div>
             </div>
           </div>
 

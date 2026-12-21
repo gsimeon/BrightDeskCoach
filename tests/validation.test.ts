@@ -1,16 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  COACH_PERSONAS,
+  DEFAULT_COACH_PERSONA_ID,
+  buildSpeechStyleDirection,
+  getEffectiveTeacherSettings,
+} from '../src/data/coachPersonas';
 import { evaluateReadAlongPassage } from '../server/services/readAlongService';
+import { buildCoachSystemInstruction } from '../server/tutorPrompts';
 import {
   MAX_AUDIO_BASE64_LENGTH,
   sanitizePlainText,
   validateAndSanitizeChild,
   validateAudioPayload,
+  validateCoachPersona,
   validateCoachingLanguage,
   validateCurriculumFramework,
   validateCurriculumUnitContext,
   validateHistory,
   validateImagePayload,
+  validateVoiceIntonation,
 } from '../server/validation';
 
 test('sanitizePlainText removes angle brackets, control chars, and clamps length', () => {
@@ -125,4 +134,60 @@ test('validateCoachingLanguage, validateCurriculumFramework, validateImagePayloa
   assert.ok(fluency.trickyWords.includes('fox'));
   assert.ok(fluency.wcpm > 0);
 });
+
+test('Nigerian teacher personas and voice intonations validate and build voice/prompt guidance', () => {
+  assert.equal(DEFAULT_COACH_PERSONA_ID, 'aunty_ada');
+  assert.equal(validateCoachPersona('uncle_tunde'), 'uncle_tunde');
+  assert.equal(validateCoachPersona('malam_musa'), 'malam_musa');
+  assert.equal(validateCoachPersona('unknown_teacher'), 'aunty_ada');
+
+  assert.equal(validateVoiceIntonation('nigerian_crisp'), 'nigerian_crisp');
+  assert.equal(validateVoiceIntonation('invalid_accent'), 'nigerian_warm');
+
+  assert.equal(COACH_PERSONAS.aunty_ada.geminiVoiceName, 'Kore');
+  assert.equal(COACH_PERSONAS.uncle_tunde.geminiVoiceName, 'Fenrir');
+  assert.equal(COACH_PERSONAS.malam_musa.geminiVoiceName, 'Charon');
+  assert.equal(COACH_PERSONAS.coach_sunny.geminiVoiceName, 'Puck');
+
+  const resolved = getEffectiveTeacherSettings(
+    { coachPersona: 'aunty_ada', voiceIntonation: 'nigerian_warm' },
+    { coachPersona: 'uncle_tunde' }
+  );
+  assert.equal(resolved.persona.id, 'uncle_tunde');
+  assert.equal(resolved.intonation.id, 'nigerian_warm');
+
+  const ttsStyle = buildSpeechStyleDirection({
+    readingSpeed: 'gentle',
+    coachPersona: 'aunty_ada',
+    voiceIntonation: 'nigerian_warm',
+    coachingLanguage: 'yoruba',
+  });
+  assert.ok(ttsStyle.includes('Nigerian English accent'));
+  assert.ok(ttsStyle.includes('Yoruba'));
+
+  const child = validateAndSanitizeChild(
+    {
+      id: 'k1',
+      name: 'Chidi',
+      age: 7,
+      primaryLevel: 'Primary 2',
+      gradeLevel: 'Grade 2',
+      coachPersona: 'malam_musa',
+      voiceIntonation: 'nigerian_warm',
+    },
+    'parent-1'
+  );
+  assert.ok(child);
+  const sysPrompt = buildCoachSystemInstruction({
+    child,
+    subject: 'Mathematics',
+    topic: 'Fractions',
+    isLiveVoice: true,
+    coachPersona: 'malam_musa',
+    voiceIntonation: 'nigerian_warm',
+  });
+  assert.ok(sysPrompt.includes('Malam Musa'));
+  assert.ok(sysPrompt.includes('Nigerian English'));
+});
+
 

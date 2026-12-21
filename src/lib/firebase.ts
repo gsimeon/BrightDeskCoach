@@ -38,6 +38,7 @@ import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CoachPersonaId,
   CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
@@ -47,7 +48,13 @@ import {
   ReadingSpeed,
   SpeechMode,
   VisualSupportLevel,
+  VoiceIntonation,
 } from '../types';
+import {
+  DEFAULT_COACH_PERSONA_ID,
+  resolveCoachPersona,
+  resolveVoiceIntonation,
+} from '../data/coachPersonas';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -232,6 +239,8 @@ export async function ensureFamilyAndStarterChildren(
       email: clampStr(user.email || 'parent@example.com', 160, 'parent@example.com'),
       curriculumLabelMode: 'dual',
       curriculumFramework: 'nerdc',
+      coachPersona: DEFAULT_COACH_PERSONA_ID,
+      voiceIntonation: 'nigerian_warm',
       seededStarterProfiles: false,
     };
     try {
@@ -252,9 +261,13 @@ export async function ensureFamilyAndStarterChildren(
       rawFam.curriculumFramework === 'ib'
         ? rawFam.curriculumFramework
         : 'nerdc';
+    const resolvedPersona = resolveCoachPersona(rawFam.coachPersona);
+    const resolvedIntonation = resolveVoiceIntonation(rawFam.voiceIntonation, resolvedPersona);
     familyData = {
       ...rawFam,
       curriculumFramework,
+      coachPersona: resolvedPersona.id,
+      voiceIntonation: resolvedIntonation.id,
     };
   }
 
@@ -312,6 +325,20 @@ export async function ensureFamilyAndStarterChildren(
           typeof raw.avatarKey === 'string' && raw.avatarKey.trim()
             ? raw.avatarKey
             : 'paracleta',
+        ...(typeof raw.coachPersona === 'string' &&
+        (raw.coachPersona === 'aunty_ada' ||
+          raw.coachPersona === 'uncle_tunde' ||
+          raw.coachPersona === 'malam_musa' ||
+          raw.coachPersona === 'coach_sunny')
+          ? { coachPersona: raw.coachPersona as CoachPersonaId }
+          : {}),
+        ...(typeof raw.voiceIntonation === 'string' &&
+        (raw.voiceIntonation === 'nigerian_warm' ||
+          raw.voiceIntonation === 'nigerian_crisp' ||
+          raw.voiceIntonation === 'british_clear' ||
+          raw.voiceIntonation === 'neutral_global')
+          ? { voiceIntonation: raw.voiceIntonation as VoiceIntonation }
+          : {}),
         favoriteSubjects: Array.isArray(raw.favoriteSubjects)
           ? raw.favoriteSubjects.map((s) => String(s)).filter(Boolean)
           : ['Reading', 'Mathematics'],
@@ -385,6 +412,8 @@ export interface CreateChildInput {
   readingSpeed: ReadingSpeed;
   visualSupportLevel: VisualSupportLevel;
   avatarKey: string;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   parentGuidanceNote: string;
   sortOrder: number;
 }
@@ -424,13 +453,15 @@ export async function createChildProfile(
     readingSpeed: input.readingSpeed,
     visualSupportLevel: input.visualSupportLevel,
     avatarKey: clampStr(input.avatarKey, 40, 'paracleta'),
+    ...(input.coachPersona ? { coachPersona: input.coachPersona } : {}),
+    ...(input.voiceIntonation ? { voiceIntonation: input.voiceIntonation } : {}),
     favoriteSubjects: derivedSubjects.length > 0 ? derivedSubjects : ['Reading', 'Mathematics'],
     parentGuidanceNote: clampStr(
       input.parentGuidanceNote,
       500,
       'Encourage step-by-step reasoning, visual clarity, and effort-first confidence.'
     ),
-    lastTopicSummary: `Ready to start learning at ${safePrimary} (${safeGrade}) with Coach Sunny.`,
+    lastTopicSummary: `Ready to start learning at ${safePrimary} (${safeGrade}) with ${resolveCoachPersona(input.coachPersona).displayName}.`,
     starsEarned: 0,
     sessionsCompleted: 0,
     earnedBadges: [],
@@ -450,6 +481,8 @@ export async function createChildProfile(
       readingSpeed: childData.readingSpeed,
       visualSupportLevel: childData.visualSupportLevel,
       avatarKey: childData.avatarKey,
+      ...(input.coachPersona ? { coachPersona: input.coachPersona } : {}),
+      ...(input.voiceIntonation ? { voiceIntonation: input.voiceIntonation } : {}),
       favoriteSubjects: childData.favoriteSubjects,
       parentGuidanceNote: childData.parentGuidanceNote,
       lastTopicSummary: childData.lastTopicSummary,
@@ -624,7 +657,9 @@ export async function updateFamilyCurriculumMode(
   uid: string,
   displayName: string,
   curriculumLabelMode: CurriculumLabelMode,
-  curriculumFramework?: CurriculumFramework
+  curriculumFramework?: CurriculumFramework,
+  coachPersona?: CoachPersonaId,
+  voiceIntonation?: VoiceIntonation
 ): Promise<void> {
   const path = `families/${uid}`;
   try {
@@ -636,7 +671,30 @@ export async function updateFamilyCurriculumMode(
     if (curriculumFramework) {
       payload.curriculumFramework = curriculumFramework;
     }
+    if (coachPersona) {
+      payload.coachPersona = coachPersona;
+    }
+    if (voiceIntonation) {
+      payload.voiceIntonation = voiceIntonation;
+    }
     await updateDoc(doc(db, 'families', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateFamilyTeacherPrefs(
+  uid: string,
+  coachPersona: CoachPersonaId,
+  voiceIntonation: VoiceIntonation
+): Promise<void> {
+  const path = `families/${uid}`;
+  try {
+    await updateDoc(doc(db, 'families', uid), {
+      coachPersona,
+      voiceIntonation,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -810,8 +868,29 @@ export async function updateChildTuning(
       pauseToleranceMs: Math.min(10000, Math.max(1000, Math.round(child.pauseToleranceMs))),
       readingSpeed: child.readingSpeed,
       visualSupportLevel: child.visualSupportLevel,
+      ...(child.coachPersona ? { coachPersona: child.coachPersona } : {}),
+      ...(child.voiceIntonation ? { voiceIntonation: child.voiceIntonation } : {}),
       favoriteSubjects: subjects,
       parentGuidanceNote: clampStr(child.parentGuidanceNote, 500, ''),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateChildTeacherPrefs(
+  uid: string,
+  childId: string,
+  coachPersona: CoachPersonaId,
+  voiceIntonation: VoiceIntonation
+): Promise<void> {
+  const cleanChildId = sanitizeId(childId);
+  const path = `families/${uid}/children/${cleanChildId}`;
+  try {
+    await updateDoc(doc(db, 'families', uid, 'children', cleanChildId), {
+      coachPersona,
+      voiceIntonation,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -29,6 +29,8 @@ interface SpeechRecognitionLike {
 
 interface ReadAlongCoachProps {
   child: ChildProfile;
+  coachName?: string;
+  isNigerianIntonation?: boolean;
   onClose: () => void;
   onSpeakWord: (text: string) => void;
   onFluencyComplete: (
@@ -45,6 +47,8 @@ function normalizeToken(word: string): string {
 
 export function ReadAlongCoach({
   child,
+  coachName = 'Aunty Ada',
+  isNigerianIntonation = true,
   onClose,
   onSpeakWord,
   onFluencyComplete,
@@ -167,7 +171,9 @@ export function ReadAlongCoach({
           ? 'fr-FR'
           : passage.language === 'spanish'
             ? 'es-ES'
-            : 'en-US';
+            : isNigerianIntonation
+              ? 'en-NG'
+              : 'en-US';
       rec.onresult = (ev: SpeechRecognitionEventLike) => {
         let fullTranscript = '';
         for (let i = 0; i < ev.results.length; i++) {
@@ -344,7 +350,7 @@ export function ReadAlongCoach({
               className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-sky-50 text-sky-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Volume2 className="w-3.5 h-3.5" />
-              <span>Hear Coach Read First</span>
+              <span>Hear {coachName} Read First</span>
             </button>
           </div>
 
@@ -392,7 +398,7 @@ export function ReadAlongCoach({
               <div className="flex items-center gap-2 font-medium">
                 <HelpCircle className="w-4 h-4 text-sky-600 shrink-0" />
                 <span>
-                  Take your time on &ldquo;{words[hesitationHintIdx]}&rdquo; — tap it if you&apos;d like Coach Sunny to sound it out gently!
+                  Take your time on &ldquo;{words[hesitationHintIdx]}&rdquo; — tap it if you&apos;d like {coachName} to sound it out gently!
                 </span>
               </div>
               <button

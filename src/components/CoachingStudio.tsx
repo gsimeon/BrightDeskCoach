@@ -24,6 +24,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { BadgeDefinition, evaluateNewlyUnlockedBadges } from '../data/badges';
+import {
+  COACH_PERSONAS,
+  COACH_PERSONA_LIST,
+  VOICE_INTONATION_LIST,
+  getEffectiveTeacherSettings,
+} from '../data/coachPersonas';
 import { formatClassLevel, getSubjectSuggestionsForChild } from '../data/curriculum';
 import { resolveLessonMedia, topicHasVideoLesson } from '../data/lessonMedia';
 import {
@@ -42,6 +48,7 @@ import {
   blobToBase64,
   float32ToBase64Pcm16,
   PcmStreamPlayer,
+  pickBrowserVoiceForTeacher,
   WavAudioPlayer,
 } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
@@ -56,6 +63,7 @@ import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CoachPersonaId,
   CurriculumFramework,
   CurriculumLabelMode,
   HomeworkScanResponse,
@@ -66,6 +74,7 @@ import {
   StudioDeskMode,
   TutorTurnMessage,
   TutorTurnResponse,
+  VoiceIntonation,
 } from '../types';
 import { ChildAvatar } from './ChildAvatar';
 import { InteractiveStageWidget } from './InteractiveStageWidgets';
@@ -101,8 +110,15 @@ interface CoachingStudioProps {
   child: ChildProfile;
   labelMode: CurriculumLabelMode;
   curriculumFramework?: CurriculumFramework;
+  familyCoachPersona?: CoachPersonaId;
+  familyVoiceIntonation?: VoiceIntonation;
   childSessions?: CoachingSession[];
   initialLaunchTarget?: { unitId?: string; subject: string; topic: string } | null;
+  onChangeChildTeacherPrefs?: (
+    childId: string,
+    coachPersona: CoachPersonaId,
+    voiceIntonation: VoiceIntonation
+  ) => Promise<void> | void;
   onAwardBadges?: (childId: string, allBadgeIds: string[]) => Promise<void>;
   onFluencyComplete?: (
     childId: string,
@@ -142,8 +158,11 @@ export function CoachingStudio({
   child,
   labelMode,
   curriculumFramework = 'nerdc',
+  familyCoachPersona,
+  familyVoiceIntonation,
   childSessions = [],
   initialLaunchTarget = null,
+  onChangeChildTeacherPrefs,
   onAwardBadges,
   onFluencyComplete,
   onBackToLauncher,
@@ -179,6 +198,23 @@ export function CoachingStudio({
   const [showReadAlongModal, setShowReadAlongModal] = useState(false);
   const [offlinePackStatusMsg, setOfflinePackStatusMsg] = useState<string | null>(null);
   const [downloadingTravelPack, setDownloadingTravelPack] = useState(false);
+  const [showTeacherPicker, setShowTeacherPicker] = useState(false);
+
+  const initialTeacher = getEffectiveTeacherSettings(
+    { coachPersona: familyCoachPersona, voiceIntonation: familyVoiceIntonation },
+    child
+  );
+  const [selectedPersonaId, setSelectedPersonaId] = useState<CoachPersonaId>(
+    initialTeacher.persona.id
+  );
+  const [selectedIntonationId, setSelectedIntonationId] = useState<VoiceIntonation>(
+    initialTeacher.intonation.id
+  );
+  const { persona: activeTeacher, intonation: activeIntonation } =
+    getEffectiveTeacherSettings(
+      { coachPersona: selectedPersonaId, voiceIntonation: selectedIntonationId },
+      null
+    );
 
   const [sessionStarted, setSessionStarted] = useState(false);
   const [studioState, setStudioState] = useState<StudioState>('idle');
@@ -205,10 +241,10 @@ export function CoachingStudio({
 
   const [stageCard, setStageCard] = useState<StageCard>({
     title: `Ready for ${child.name}`,
-    promptDisplay: `Pick a topic above and tap "Start Lesson" to hear Coach Sunny!`,
+    promptDisplay: `Pick a topic above and tap "Start Lesson" to hear ${initialTeacher.persona.displayName}!`,
     visualHint:
       child.speechMode === 'patient_turn'
-        ? 'Take all the time you need—Coach Sunny will always wait patiently for you.'
+        ? `Take all the time you need — ${initialTeacher.persona.displayName} will always wait patiently for you.`
         : 'You can answer out loud with your voice or tap any answer card.',
     choices: [],
     stepLabel: 'Welcome Desk',
@@ -243,6 +279,8 @@ export function CoachingStudio({
   const childTurnsCountRef = useRef(0);
   const selectedSubjectRef = useRef(selectedSubject);
   const coachingLanguageRef = useRef(coachingLanguage);
+  const activeTeacherRef = useRef(activeTeacher);
+  const activeIntonationRef = useRef(activeIntonation);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
@@ -261,6 +299,11 @@ export function CoachingStudio({
   useEffect(() => {
     coachingLanguageRef.current = coachingLanguage;
   }, [coachingLanguage]);
+
+  useEffect(() => {
+    activeTeacherRef.current = activeTeacher;
+    activeIntonationRef.current = activeIntonation;
+  }, [activeTeacher, activeIntonation]);
 
   useEffect(() => {
     if (
@@ -335,6 +378,13 @@ export function CoachingStudio({
     setShowExamHints(false);
     setShowEssayRubric(false);
     setOfflinePackStatusMsg(null);
+    const nextTeacher = getEffectiveTeacherSettings(
+      { coachPersona: familyCoachPersona, voiceIntonation: familyVoiceIntonation },
+      child
+    );
+    setSelectedPersonaId(nextTeacher.persona.id);
+    setSelectedIntonationId(nextTeacher.intonation.id);
+    setShowTeacherPicker(false);
     setSavedSummary(null);
     setErrorMsg(null);
     setLessonImageFailed(false);
@@ -346,11 +396,11 @@ export function CoachingStudio({
     );
     setStageCard({
       title: `Ready for ${child.name}`,
-      promptDisplay: `Choose a topic above and tap "Start Lesson" to meet Coach Sunny!`,
+      promptDisplay: `Choose a topic above and tap "Start Lesson" to meet ${nextTeacher.persona.displayName}!`,
       visualHint:
         child.speechMode === 'patient_turn'
-          ? 'Zero-rush mode is on: Coach Sunny waits patiently until you tap Done Speaking.'
-          : 'You can speak freely with Coach Sunny or tap helpful answer cards.',
+          ? `Zero-rush mode is on: ${nextTeacher.persona.displayName} waits patiently until you tap Done Speaking.`
+          : `You can speak freely with ${nextTeacher.persona.displayName} or tap helpful answer cards.`,
       choices: [],
       stepLabel: 'Welcome Desk',
     });
@@ -403,6 +453,30 @@ export function CoachingStudio({
     return knownBadgesRef.current;
   }
 
+  function handleSwitchTeacherInStudio(
+    nextPersonaId: CoachPersonaId,
+    nextIntonationId: VoiceIntonation
+  ) {
+    if (liveWsRef.current) {
+      stopLiveVoiceSession();
+      setSessionStarted(false);
+    }
+    setSelectedPersonaId(nextPersonaId);
+    setSelectedIntonationId(nextIntonationId);
+    const nextTeacher = COACH_PERSONAS[nextPersonaId];
+    if (!sessionStarted) {
+      setStageCard((prev) => ({
+        ...prev,
+        promptDisplay: `Pick a topic above and tap "Start Lesson" to hear ${nextTeacher.displayName}!`,
+        visualHint:
+          speechMode === 'patient_turn'
+            ? `Take all the time you need — ${nextTeacher.displayName} will always wait patiently for you.`
+            : `You can speak freely with ${nextTeacher.displayName} or tap helpful answer cards.`,
+      }));
+    }
+    void onChangeChildTeacherPrefs?.(child.id, nextPersonaId, nextIntonationId);
+  }
+
   function speakWithBrowserFallback(
     text: string,
     lang: CoachingLanguage,
@@ -421,8 +495,10 @@ export function CoachingStudio({
 
     try {
       window.speechSynthesis.cancel();
+      const teacher = activeTeacherRef.current;
+      const intonation = activeIntonationRef.current;
       const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang =
+      const preferredLang =
         lang === 'french'
           ? 'fr-FR'
           : lang === 'spanish'
@@ -433,9 +509,18 @@ export function CoachingStudio({
                 ? 'sw-KE'
                 : lang === 'arabic'
                   ? 'ar-SA'
-                  : 'en-US';
-      utterance.rate =
+                  : intonation.bcp47Locale;
+      utterance.lang = preferredLang;
+      const baseRate =
         readingSpeed === 'gentle' ? 0.85 : readingSpeed === 'brisk' ? 1.12 : 0.98;
+      utterance.rate = Math.min(1.3, Math.max(0.75, baseRate * teacher.voiceRateMultiplier));
+      utterance.pitch = teacher.voicePitch;
+      const matchedVoice = pickBrowserVoiceForTeacher({
+        preferredLang,
+        isNigerian: intonation.isNigerian,
+        preferFemaleVoice: teacher.preferFemaleVoice,
+      });
+      if (matchedVoice) utterance.voice = matchedVoice;
       utterance.onend = () => onEnd?.();
       utterance.onerror = () => onEnd?.();
       window.speechSynthesis.speak(utterance);
@@ -540,6 +625,9 @@ export function CoachingStudio({
           childId: child.id,
           text,
           readingSpeed: child.readingSpeed,
+          coachPersona: activeTeacherRef.current.id,
+          voiceIntonation: activeIntonationRef.current.id,
+          coachingLanguage: coachingLanguageRef.current,
         }),
         signal: controller.signal,
       });
@@ -659,6 +747,8 @@ export function CoachingStudio({
           topic: selectedTopic,
           coachingLanguage,
           curriculumFramework,
+          coachPersona: activeTeacherRef.current.id,
+          voiceIntonation: activeIntonationRef.current.id,
           curriculumUnit: activeUnit,
           unitId: activeUnit?.id,
           isMasteryCheck: effectiveMasteryCheck,
@@ -673,7 +763,9 @@ export function CoachingStudio({
 
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Coach Sunny could not respond right now.');
+        throw new Error(
+          errData.error || `${activeTeacherRef.current.displayName} could not respond right now.`
+        );
       }
 
       let receivedTurn = false;
@@ -789,7 +881,11 @@ export function CoachingStudio({
       if ((err as Error)?.name === 'AbortError') return;
       setStreamingCoachReply('');
       setStudioState('idle');
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach Coach Sunny.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : `Unable to reach ${activeTeacherRef.current.displayName}.`
+      );
     }
   }
 
@@ -934,6 +1030,8 @@ export function CoachingStudio({
             topic: selectedTopic,
             coachingLanguage,
             curriculumFramework,
+            coachPersona: activeTeacherRef.current.id,
+            voiceIntonation: activeIntonationRef.current.id,
             curriculumUnit: unit,
             isMasteryCheck,
           })
@@ -1346,6 +1444,7 @@ export function CoachingStudio({
           receiptTokens: masteryReceiptsRef.current,
           transcript: messages,
           effortStars: Math.max(1, sessionStars),
+          coachPersona: activeTeacherRef.current.id,
         }),
       });
 
@@ -1373,7 +1472,8 @@ export function CoachingStudio({
       }
 
       const highlightSummary =
-        completeData.highlightSummary || `${child.name} practiced ${selectedTopic} with Coach Sunny.`;
+        completeData.highlightSummary ||
+        `${child.name} practiced ${selectedTopic} with ${activeTeacherRef.current.displayName}.`;
       const nextStepTip =
         completeData.nextStepTip || `Continue exploring ${selectedSubject} next session.`;
       const starsAwarded = Math.max(sessionStars, completeData.starsAwarded || 1);
@@ -1452,13 +1552,13 @@ export function CoachingStudio({
         }
       : studioState === 'speaking'
         ? {
-            label: 'Coach Sunny is speaking',
+            label: `${activeTeacher.displayName} is speaking`,
             color: 'text-sky-700 bg-sky-50 border-sky-200',
             icon: <Volume2 className="w-4 h-4" aria-hidden="true" />,
           }
         : studioState === 'thinking'
           ? {
-              label: 'Coach Sunny is preparing...',
+              label: `${activeTeacher.displayName} is preparing...`,
               color: 'text-amber-700 bg-amber-50 border-amber-200',
               icon: <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />,
             }
@@ -1909,16 +2009,43 @@ export function CoachingStudio({
         >
           <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
             <div className="flex items-center gap-4">
-              <ChildAvatar avatarKey="coach" name="Coach Sunny" className="w-16 h-16" />
+              <ChildAvatar
+                avatarKey={activeTeacher.avatarKey}
+                name={activeTeacher.displayName}
+                className="w-16 h-16"
+              />
               <div className="space-y-1">
                 <div className="text-xs font-medium text-slate-500">
                   {selectedSubject} <span aria-hidden="true">·</span> {selectedTopic}
                 </div>
-                <h2 className="font-display text-lg font-bold text-slate-900">Coach Sunny</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    {activeTeacher.displayName}
+                  </h2>
+                  <span
+                    className={`text-xs font-semibold ${
+                      activeTeacher.isNigerianVersion ? 'text-emerald-700' : 'text-sky-700'
+                    }`}
+                  >
+                    {activeIntonation.shortLabel}
+                  </span>
+                </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowTeacherPicker((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  showTeacherPicker
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-[#FAFBFD] border-slate-200 text-slate-700 hover:border-sky-300'
+                }`}
+              >
+                {showTeacherPicker ? 'Hide Teacher Picker' : 'Switch Teacher / Voice'}
+              </button>
+
               {hasVideoLesson && (
                 <div
                   role="group"
@@ -1961,6 +2088,82 @@ export function CoachingStudio({
             </div>
           </div>
 
+          {showTeacherPicker && (
+            <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  Teacher &amp; Intonation for {child.name}
+                </div>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  {activeTeacher.regionLabel} · {activeIntonation.label}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {COACH_PERSONA_LIST.map((p) => {
+                  const selected = p.id === activeTeacher.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSwitchTeacherInStudio(p.id, p.defaultIntonation)}
+                      className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
+                        selected
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-white border-slate-200 text-slate-800 hover:border-sky-300'
+                      }`}
+                    >
+                      <ChildAvatar
+                        avatarKey={p.avatarKey}
+                        name={p.displayName}
+                        className="w-9 h-9 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{p.displayName}</div>
+                        <div
+                          className={`text-[10px] truncate ${
+                            selected ? 'text-emerald-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {p.isNigerianVersion ? 'Nigerian' : 'Global'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <label className="text-xs font-semibold text-slate-700 shrink-0">
+                  Voice Intonation:
+                </label>
+                <select
+                  aria-label="In-studio voice intonation"
+                  value={activeIntonation.id}
+                  onChange={(e) =>
+                    handleSwitchTeacherInStudio(
+                      activeTeacher.id,
+                      e.target.value as VoiceIntonation
+                    )
+                  }
+                  className="flex-1 min-w-[210px] min-h-[38px] px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800"
+                >
+                  {VOICE_INTONATION_LIST.map((inton) => (
+                    <option key={inton.id} value={inton.id}>
+                      {inton.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => speakQuickPrompt(activeTeacher.sampleGreeting)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white hover:bg-sky-50 border border-slate-200 text-sky-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                  <span>Preview {activeTeacher.displayName}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Bold Picture-Book Illustration & Write-Up OR Video Lesson */}
           {stageViewMode === 'video' && hasVideoLesson && lessonMedia.videoScenes ? (
             <LessonVideoPlayer
@@ -1973,6 +2176,8 @@ export function CoachingStudio({
               subject={selectedSubject}
               topic={selectedTopic}
               levelBand={childLevelBand}
+              coachPersona={activeTeacher.id}
+              voiceIntonation={activeIntonation.id}
               onStartCoachPractice={handleStartLesson}
             />
           ) : (
@@ -2127,7 +2332,7 @@ export function CoachingStudio({
                     WAEC / IGCSE / SAT Essay Rubric Feedback (Thesis · Evidence · Rebuttal):
                   </div>
                   <p className="text-slate-600">
-                    Draft an intro or argument paragraph below — Coach Sunny will score thesis clarity, textual/numeric evidence, and rebuttal depth without rewriting it for you.
+                    Draft an intro or argument paragraph below — {activeTeacher.displayName} will score thesis clarity, textual/numeric evidence, and rebuttal depth without rewriting it for you.
                   </p>
                   <textarea
                     rows={3}
@@ -2437,12 +2642,12 @@ export function CoachingStudio({
             !streamingCoachReply ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-4 py-12 space-y-2">
                 <p className="text-sm font-medium text-slate-700">
-                  Coach Sunny is ready for {child.name}.
+                  {activeTeacher.displayName} is ready for {child.name}.
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed max-w-xs">
                   {child.speechMode === 'patient_turn'
                     ? `Patient Voice mode gives ${child.name} unlimited time to speak at a comfortable rhythm.`
-                    : 'Tap Start Lesson to hear Coach Sunny greet and guide your session.'}
+                    : `Tap Start Lesson to hear ${activeTeacher.displayName} greet and guide your session.`}
                 </p>
               </div>
             ) : (
@@ -2455,7 +2660,7 @@ export function CoachingStudio({
                       className={`flex flex-col ${isCoach ? 'items-start' : 'items-end'}`}
                     >
                       <div className="text-[11px] font-medium text-slate-500 mb-1 px-1">
-                        {isCoach ? 'Coach Sunny' : child.name}
+                        {isCoach ? activeTeacher.displayName : child.name}
                         {msg.feedbackLabel ? ` · ${msg.feedbackLabel}` : ''}
                         {' · '}
                         <span className="font-mono-num">{msg.timestamp}</span>
@@ -2475,7 +2680,7 @@ export function CoachingStudio({
                 {streamingCoachReply && (
                   <div className="flex flex-col items-start">
                     <div className="text-[11px] font-medium text-slate-500 mb-1 px-1">
-                      Coach Sunny · Speaking
+                      {activeTeacher.displayName} · Speaking
                     </div>
                     <div className="max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed bg-[#FAFBFD] border border-slate-200 text-slate-800">
                       {streamingCoachReply}
@@ -2495,7 +2700,7 @@ export function CoachingStudio({
                 {liveCoachCaption && (
                   <div className="flex flex-col items-start">
                     <div className="text-[11px] font-medium text-slate-500 mb-1 px-1">
-                      Coach Sunny · Live
+                      {activeTeacher.displayName} · Live
                     </div>
                     <div className="max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed bg-[#FAFBFD] border border-slate-200 text-slate-800">
                       {liveCoachCaption}
@@ -2538,6 +2743,9 @@ export function CoachingStudio({
           defaultSubject={selectedSubject}
           coachingLanguage={coachingLanguage}
           curriculumFramework={curriculumFramework}
+          coachName={activeTeacher.displayName}
+          coachPersona={activeTeacher.id}
+          voiceIntonation={activeIntonation.id}
           onClose={() => setShowSnapModal(false)}
           onApplyScanToStudio={handleApplyHomeworkScan}
         />
@@ -2546,6 +2754,8 @@ export function CoachingStudio({
       {showReadAlongModal && (
         <ReadAlongCoach
           child={child}
+          coachName={activeTeacher.displayName}
+          isNigerianIntonation={activeIntonation.isNigerian}
           onClose={() => setShowReadAlongModal(false)}
           onSpeakWord={(word) => speakQuickPrompt(word)}
           onFluencyComplete={async (wcpm, earnedBadge, accuracyPct, passageTitle) => {

@@ -4,12 +4,14 @@ import { ChildProfile } from '../types';
 
 interface ParentalConsentCardProps {
   child: ChildProfile;
+  teacherName?: string;
   onAcceptConsent: () => Promise<void>;
   onBack: () => void;
 }
 
 export function ParentalConsentCard({
   child,
+  teacherName = 'Aunty Ada',
   onAcceptConsent,
   onBack,
 }: ParentalConsentCardProps) {
@@ -40,7 +42,7 @@ export function ParentalConsentCard({
               Parent Consent &amp; Child Privacy Notice
             </p>
             <h1 className="font-display text-2xl font-bold text-slate-900">
-              Before {child.name} starts with Coach Sunny
+              Before {child.name} starts with {teacherName}
             </h1>
           </div>
         </div>

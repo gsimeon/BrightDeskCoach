@@ -18,8 +18,11 @@ import {
   sanitizePlainText,
   validateAndSanitizeChild,
   validateCoachingLanguage,
+  validateCoachPersona,
   validateCurriculumUnitContext,
+  validateVoiceIntonation,
 } from '../validation';
+import { resolveCoachPersona, resolveVoiceIntonation } from '../../src/data/coachPersonas';
 
 export interface AttachLiveBridgeOptions {
   providers: TutorProviderBundle;
@@ -89,6 +92,8 @@ export function attachLiveVoiceWebSocket(
           subject?: unknown;
           topic?: unknown;
           coachingLanguage?: unknown;
+          coachPersona?: unknown;
+          voiceIntonation?: unknown;
           curriculumUnit?: unknown;
           isMasteryCheck?: unknown;
           data?: unknown;
@@ -225,11 +230,21 @@ export function attachLiveVoiceWebSocket(
           authenticatedParent = verified;
           slotAcquired = true;
 
+          const resolvedPersonaId = validateCoachPersona(
+            msg.coachPersona ?? resolvedChild.coachPersona
+          );
+          const resolvedIntonationId = validateVoiceIntonation(
+            msg.voiceIntonation ?? resolvedChild.voiceIntonation,
+            resolveVoiceIntonation(undefined, resolveCoachPersona(resolvedPersonaId)).id
+          );
+
           liveSession = await providers.live.connectLiveSession({
             child: resolvedChild,
             subject: cleanSubject,
             topic: cleanTopic,
             coachingLanguage: cleanLang,
+            coachPersona: resolvedPersonaId,
+            voiceIntonation: resolvedIntonationId,
             curriculumUnit: cleanUnit,
             isMasteryCheck,
             callbacks: {

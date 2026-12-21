@@ -6,7 +6,12 @@ import {
   ThinkingLevel,
   Type,
 } from '@google/genai';
-import { ReadingSpeed } from '../../src/types';
+import {
+  buildSpeechStyleDirection,
+  resolveCoachPersona,
+  resolveVoiceIntonation,
+} from '../../src/data/coachPersonas';
+import { CoachPersonaId, VoiceIntonation } from '../../src/types';
 import { withTimeout } from '../auth';
 import {
   parseHomeworkScanJson,
@@ -82,14 +87,10 @@ function getGeminiClients() {
   return cachedClients;
 }
 
-function getSpeechStyle(readingSpeed?: ReadingSpeed): string {
-  if (readingSpeed === 'gentle') {
-    return 'Warm, extra-patient, unhurried, reassuring elementary teacher speaking slowly and clearly';
-  }
-  if (readingSpeed === 'brisk') {
-    return 'Warm, bright, enthusiastic modern study coach speaking clearly';
-  }
-  return 'Warm, friendly, encouraging classroom coach speaking clearly at a steady pace';
+function resolvePersonaForVoice(coachPersona?: CoachPersonaId, voiceIntonation?: VoiceIntonation) {
+  const persona = resolveCoachPersona(coachPersona);
+  const intonation = resolveVoiceIntonation(voiceIntonation, persona);
+  return { persona, intonation };
 }
 
 const updateStageCardTool: FunctionDeclaration = {
@@ -158,10 +159,11 @@ const tutorResponseSchema = {
 };
 
 function buildTurnPrompt(params: TutorTurnRequestParams): string {
-  const { child, subject, topic, history, studentInput, stepNumber, isMasteryCheck } = params;
+  const { child, subject, topic, history, studentInput, stepNumber, isMasteryCheck, coachPersona } = params;
+  const teacherName = resolveCoachPersona(coachPersona ?? child.coachPersona).displayName;
   const recentHistory = history
     .slice(-6)
-    .map((m) => `${m.speaker === 'coach' ? 'Coach Sunny' : child.name}: ${m.text}`)
+    .map((m) => `${m.speaker === 'coach' ? teacherName : child.name}: ${m.text}`)
     .join('\n');
 
   if (studentInput) {
@@ -193,6 +195,8 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
           isLiveVoice: false,
           coachingLanguage: params.coachingLanguage,
           curriculumFramework: params.curriculumFramework,
+          coachPersona: params.coachPersona,
+          voiceIntonation: params.voiceIntonation,
           curriculumUnit: params.curriculumUnit,
           isMasteryCheck: params.isMasteryCheck,
         });
@@ -231,15 +235,18 @@ export function createGeminiProviderBundle(): TutorProviderBundle {
           isLiveVoice: false,
           coachingLanguage: params.coachingLanguage,
           curriculumFramework: params.curriculumFramework,
+          coachPersona: params.coachPersona,
+          voiceIntonation: params.voiceIntonation,
           curriculumUnit: params.curriculumUnit,
           isMasteryCheck: params.isMasteryCheck,
         });
+        const teacherName = resolveCoachPersona(params.coachPersona ?? params.child.coachPersona).displayName;
 
         const streamingInstruction = `${baseInstruction}
 
 OUTPUT FORMAT (STRICT):
 Output two XML-style blocks in this exact order and nothing else:
-<reply>Coach Sunny's warm spoken response (1 to 3 short sentences, under 45 words, plain spoken text with no markdown or asterisks).</reply>
+<reply>${teacherName}'s warm spoken response (1 to 3 short sentences, under 45 words, plain spoken text with no markdown or asterisks).</reply>
 <card>{"feedbackTone":"celebrate|encourage|guide|explain","feedbackLabel":"Short 2-4 word label","earnedStar":true,"masteryCheck":{"assessed":${params.isMasteryCheck && Boolean(params.studentInput) ? 'true' : 'false'},"objectiveMet":false,"status":"${params.isMasteryCheck && Boolean(params.studentInput) ? 'developing' : 'not_assessed'}","score":0,"evidenceNote":"Brief objective evaluation note"},"lessonSummaryHint":"One short sentence summary","stageCard":{"title":"Short card title","promptDisplay":"Focal question or phrase","visualHint":"Helpful visual clue","choices":["Choice 1","Choice 2","Choice 3"],"stepLabel":"Step ${params.stepNumber}"}}</card>`;
 
         const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayMs: number }> = [
@@ -286,10 +293,11 @@ Output two XML-style blocks in this exact order and nothing else:
         throw lastError;
       },
 
-      async summarizeSession({ child, subject, topic, transcript }) {
+      async summarizeSession({ child, subject, topic, coachPersona, transcript }) {
         const { ai } = getGeminiClients();
+        const teacherName = resolveCoachPersona(coachPersona ?? child.coachPersona).displayName;
         const lines = transcript
-          .map((m) => `${m.speaker === 'coach' ? 'Coach Sunny' : child.name}: ${m.text}`)
+          .map((m) => `${m.speaker === 'coach' ? teacherName : child.name}: ${m.text}`)
           .join('\n');
 
         const response = await withTextModelFallback((model, thinkingLevel) =>
@@ -372,8 +380,15 @@ Output two XML-style blocks in this exact order and nothing else:
     },
 
     speech: {
-      async *streamSpeechPcm({ text, readingSpeed }) {
+      async *streamSpeechPcm({ text, readingSpeed, coachPersona, voiceIntonation, coachingLanguage }) {
         const { betaAi: ttsAi } = getGeminiClients();
+        const { persona } = resolvePersonaForVoice(coachPersona, voiceIntonation);
+        const speechStyle = buildSpeechStyleDirection({
+          readingSpeed,
+          coachPersona,
+          voiceIntonation,
+          coachingLanguage,
+        });
         const audioStream = await withTimeout(
           ttsAi.models.generateContentStream({
             model: TTS_MODEL,
@@ -383,7 +398,7 @@ Output two XML-style blocks in this exact order and nothing else:
                 parts: [
                   {
                     text,
-                    speechMetadata: { style: getSpeechStyle(readingSpeed) },
+                    speechMetadata: { style: speechStyle },
                   },
                 ],
               },
@@ -392,7 +407,7 @@ Output two XML-style blocks in this exact order and nothing else:
               responseModalities: ['AUDIO'],
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Puck' },
+                  prebuiltVoiceConfig: { voiceName: persona.geminiVoiceName },
                 },
               },
             },
@@ -407,8 +422,15 @@ Output two XML-style blocks in this exact order and nothing else:
         }
       },
 
-      async synthesizeSpeechWav({ text, readingSpeed }) {
+      async synthesizeSpeechWav({ text, readingSpeed, coachPersona, voiceIntonation, coachingLanguage }) {
         const { betaAi: ttsAi } = getGeminiClients();
+        const { persona } = resolvePersonaForVoice(coachPersona, voiceIntonation);
+        const speechStyle = buildSpeechStyleDirection({
+          readingSpeed,
+          coachPersona,
+          voiceIntonation,
+          coachingLanguage,
+        });
         const response = await withTimeout(
           ttsAi.models.generateContent({
             model: TTS_MODEL,
@@ -418,7 +440,7 @@ Output two XML-style blocks in this exact order and nothing else:
                 parts: [
                   {
                     text,
-                    speechMetadata: { style: getSpeechStyle(readingSpeed) },
+                    speechMetadata: { style: speechStyle },
                   },
                 ],
               },
@@ -427,7 +449,7 @@ Output two XML-style blocks in this exact order and nothing else:
               responseModalities: ['AUDIO'],
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Puck' },
+                  prebuiltVoiceConfig: { voiceName: persona.geminiVoiceName },
                 },
               },
             },
@@ -450,17 +472,22 @@ Output two XML-style blocks in this exact order and nothing else:
         subject,
         topic,
         coachingLanguage,
+        coachPersona,
+        voiceIntonation,
         curriculumUnit,
         isMasteryCheck,
         callbacks,
       }) {
         const { betaAi: liveAi } = getGeminiClients();
+        const resolvedPersona = resolveCoachPersona(coachPersona ?? child.coachPersona);
         const systemInstruction = buildCoachSystemInstruction({
           child,
           subject,
           topic,
           isLiveVoice: true,
           coachingLanguage,
+          coachPersona,
+          voiceIntonation,
           curriculumUnit,
           isMasteryCheck,
         });
@@ -475,7 +502,7 @@ Output two XML-style blocks in this exact order and nothing else:
               outputAudioTranscription: {},
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Puck' },
+                  prebuiltVoiceConfig: { voiceName: resolvedPersona.geminiVoiceName },
                 },
               },
               tools: [{ functionDeclarations: [updateStageCardTool] }],
@@ -570,9 +597,16 @@ Output two XML-style blocks in this exact order and nothing else:
         questionNote,
         coachingLanguage = 'english',
         curriculumFramework = 'nerdc',
+        coachPersona,
+        voiceIntonation,
       }) {
         const { ai } = getGeminiClients();
-        const systemInstruction = `You are Coach Sunny, a warm Socratic homework helper in BrightDesk Coach assisting ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${child.gradeLevel}, Curriculum Lens: ${curriculumFramework.toUpperCase()}, Language: ${coachingLanguage}).
+        const { persona, intonation } = resolvePersonaForVoice(
+          coachPersona ?? child.coachPersona,
+          voiceIntonation ?? child.voiceIntonation
+        );
+        const systemInstruction = `You are ${persona.displayName} (${persona.shortTitle}), a warm Socratic homework helper in BrightDesk Coach assisting ${child.name} (Age ${child.age}, ${child.primaryLevel} / ${child.gradeLevel}, Curriculum Lens: ${curriculumFramework.toUpperCase()}, Language: ${coachingLanguage}).
+VOICE & CULTURAL TONE: ${intonation.promptCadenceCue}
 SOCRATIC GUARDRAIL (STRICT):
 - Read the uploaded homework/worksheet photo and any handwritten student steps carefully.
 - NEVER reveal the final numeric solution or completed final answer directly!

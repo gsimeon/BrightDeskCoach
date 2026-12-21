@@ -12,6 +12,12 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import {
+  COACH_PERSONAS,
+  COACH_PERSONA_LIST,
+  VOICE_INTONATION_LIST,
+  getEffectiveTeacherSettings,
+} from '../data/coachPersonas';
 import { BADGE_CATALOG } from '../data/badges';
 import { formatClassLevel } from '../data/curriculum';
 import {
@@ -37,12 +43,14 @@ import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
 import {
   ChildProfile,
   CoachingSession,
+  CoachPersonaId,
   CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
   ReadingSpeed,
   SpeechMode,
   VisualSupportLevel,
+  VoiceIntonation,
 } from '../types';
 import { ChildAvatar } from './ChildAvatar';
 import { ChildProgressChart } from './ChildProgressChart';
@@ -54,7 +62,9 @@ interface ParentCornerProps {
   onSaveFamilyPrefs: (
     displayName: string,
     mode: CurriculumLabelMode,
-    curriculumFramework?: CurriculumFramework
+    curriculumFramework?: CurriculumFramework,
+    coachPersona?: CoachPersonaId,
+    voiceIntonation?: VoiceIntonation
   ) => Promise<void>;
   onSaveChildTuning: (updatedChild: ChildProfile) => Promise<void>;
   onAssignChildTopics?: (childId: string, assignedTopics: string[]) => Promise<void>;
@@ -95,6 +105,13 @@ export function ParentCorner({
   );
   const [frameworkDraft, setFrameworkDraft] = useState<CurriculumFramework>(
     family.curriculumFramework ?? 'nerdc'
+  );
+  const initialTeacher = getEffectiveTeacherSettings(family);
+  const [familyTeacherDraft, setFamilyTeacherDraft] = useState<CoachPersonaId>(
+    initialTeacher.persona.id
+  );
+  const [familyIntonationDraft, setFamilyIntonationDraft] = useState<VoiceIntonation>(
+    initialTeacher.intonation.id
   );
   const [savingFamily, setSavingFamily] = useState(false);
   const [familySavedFlag, setFamilySavedFlag] = useState(false);
@@ -342,7 +359,13 @@ export function ParentCorner({
     setSavingFamily(true);
     setFamilySavedFlag(false);
     try {
-      await onSaveFamilyPrefs(familyNameDraft, labelModeDraft, frameworkDraft);
+      await onSaveFamilyPrefs(
+        familyNameDraft,
+        labelModeDraft,
+        frameworkDraft,
+        familyTeacherDraft,
+        familyIntonationDraft
+      );
       setFamilySavedFlag(true);
     } finally {
       setSavingFamily(false);
@@ -493,8 +516,8 @@ export function ParentCorner({
             Parent Corner &amp; Coaching Controls
           </h1>
           <p className="text-sm text-slate-600">
-            Customize global curriculum standards, class labels, monitor lesson progress, and
-            tune Coach Sunny&apos;s pacing for each child.
+            Customize global curriculum standards, Nigerian or international teachers, voice
+            intonation, class labels, and pacing for each child.
           </p>
         </div>
 
@@ -515,7 +538,7 @@ export function ParentCorner({
             />
           </div>
 
-          <div className="md:col-span-3 space-y-1.5">
+          <div className="md:col-span-4 space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
               Class Label Display
             </label>
@@ -530,7 +553,7 @@ export function ParentCorner({
             </select>
           </div>
 
-          <div className="md:col-span-3 space-y-1.5">
+          <div className="md:col-span-4 space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
               Global Curriculum Alignment
             </label>
@@ -542,6 +565,44 @@ export function ParentCorner({
               {CURRICULUM_FRAMEWORK_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-5 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Default Studio Teacher
+            </label>
+            <select
+              value={familyTeacherDraft}
+              onChange={(e) => {
+                const next = e.target.value as CoachPersonaId;
+                setFamilyTeacherDraft(next);
+                setFamilyIntonationDraft(COACH_PERSONAS[next].defaultIntonation);
+              }}
+              className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+            >
+              {COACH_PERSONA_LIST.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.displayName} · {p.regionLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-5 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Default Voice Intonation
+            </label>
+            <select
+              value={familyIntonationDraft}
+              onChange={(e) => setFamilyIntonationDraft(e.target.value as VoiceIntonation)}
+              className="w-full min-h-[44px] px-3.5 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-sky-500"
+            >
+              {VOICE_INTONATION_LIST.map((inton) => (
+                <option key={inton.id} value={inton.id}>
+                  {inton.label}
                 </option>
               ))}
             </select>
@@ -1398,9 +1459,73 @@ export function ParentCorner({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Teacher Persona for {activeChild.name}
+                  </label>
+                  <select
+                    value={childDraft.coachPersona ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as CoachPersonaId | '';
+                      setChildDraft({
+                        ...childDraft,
+                        coachPersona: val || undefined,
+                        ...(val && !childDraft.voiceIntonation
+                          ? { voiceIntonation: COACH_PERSONAS[val].defaultIntonation }
+                          : {}),
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                  >
+                    <option value="">
+                      Use Family Default ({COACH_PERSONAS[familyTeacherDraft].displayName})
+                    </option>
+                    {COACH_PERSONA_LIST.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.displayName} ({p.regionLabel})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Voice Intonation for {activeChild.name}
+                  </label>
+                  <select
+                    value={childDraft.voiceIntonation ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as VoiceIntonation | '';
+                      setChildDraft({
+                        ...childDraft,
+                        voiceIntonation: val || undefined,
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-sm"
+                  >
+                    <option value="">
+                      Use Family Default (
+                      {VOICE_INTONATION_LIST.find((v) => v.id === familyIntonationDraft)?.shortLabel ??
+                        'Nigerian Warm'}
+                      )
+                    </option>
+                    {VOICE_INTONATION_LIST.map((inton) => (
+                      <option key={inton.id} value={inton.id}>
+                        {inton.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Parent Guidance Note for Coach Sunny
+                  Parent Guidance Note for{' '}
+                  {getEffectiveTeacherSettings(
+                    { coachPersona: familyTeacherDraft, voiceIntonation: familyIntonationDraft },
+                    childDraft
+                  ).persona.displayName}
                 </label>
                 <textarea
                   rows={3}

@@ -34,15 +34,19 @@ import {
   testFirestoreConnection,
   updateChildAssignedTopics,
   updateChildFluencyProgress,
+  updateChildTeacherPrefs,
   updateChildTuning,
   updateFamilyCurriculumMode,
+  updateFamilyTeacherPrefs,
   withdrawFamilyParentalConsent,
 } from './lib/firebase';
+import { getEffectiveTeacherSettings } from './data/coachPersonas';
 import { flushOfflineAttempts } from './lib/offlinePacks';
 import {
   ChildProfile,
   CoachingLanguage,
   CoachingSession,
+  CoachPersonaId,
   CurriculumFramework,
   CurriculumLabelMode,
   FamilyProfile,
@@ -50,6 +54,7 @@ import {
   LevelBand,
   MasteryStatus,
   SpeechMode,
+  VoiceIntonation,
 } from './types';
 
 function StudioApp() {
@@ -170,18 +175,56 @@ function StudioApp() {
   async function handleSaveFamilyPrefs(
     displayName: string,
     mode: CurriculumLabelMode,
-    curriculumFramework?: CurriculumFramework
+    curriculumFramework?: CurriculumFramework,
+    coachPersona?: CoachPersonaId,
+    voiceIntonation?: VoiceIntonation
   ) {
     if (!user || !family) return;
     const cleanName = displayName.trim() || family.displayName;
     const nextFramework = curriculumFramework ?? family.curriculumFramework ?? 'nerdc';
+    const nextPersona = coachPersona ?? family.coachPersona;
+    const nextIntonation = voiceIntonation ?? family.voiceIntonation;
     setFamily({
       ...family,
       displayName: cleanName,
       curriculumLabelMode: mode,
       curriculumFramework: nextFramework,
+      ...(nextPersona ? { coachPersona: nextPersona } : {}),
+      ...(nextIntonation ? { voiceIntonation: nextIntonation } : {}),
     });
-    await updateFamilyCurriculumMode(user.uid, cleanName, mode, nextFramework);
+    await updateFamilyCurriculumMode(
+      user.uid,
+      cleanName,
+      mode,
+      nextFramework,
+      nextPersona,
+      nextIntonation
+    );
+  }
+
+  async function handleUpdateFamilyTeacherPrefs(
+    coachPersona: CoachPersonaId,
+    voiceIntonation: VoiceIntonation
+  ) {
+    if (!user || !family) return;
+    setFamily({
+      ...family,
+      coachPersona,
+      voiceIntonation,
+    });
+    await updateFamilyTeacherPrefs(user.uid, coachPersona, voiceIntonation);
+  }
+
+  async function handleUpdateChildTeacherPrefs(
+    childId: string,
+    coachPersona: CoachPersonaId,
+    voiceIntonation: VoiceIntonation
+  ) {
+    if (!user) return;
+    setChildrenList((prev) =>
+      prev.map((c) => (c.id === childId ? { ...c, coachPersona, voiceIntonation } : c))
+    );
+    await updateChildTeacherPrefs(user.uid, childId, coachPersona, voiceIntonation);
   }
 
   async function handleSaveChildTuning(updatedChild: ChildProfile) {
@@ -428,8 +471,11 @@ function StudioApp() {
             child={activeChild}
             labelMode={family.curriculumLabelMode}
             curriculumFramework={family.curriculumFramework ?? 'nerdc'}
+            familyCoachPersona={family.coachPersona}
+            familyVoiceIntonation={family.voiceIntonation}
             childSessions={sessions.filter((s) => s.childId === activeChild.id)}
             initialLaunchTarget={launchTarget}
+            onChangeChildTeacherPrefs={handleUpdateChildTeacherPrefs}
             onAwardBadges={handleAwardBadges}
             onFluencyComplete={handleFluencyComplete}
             onBackToLauncher={() => {
@@ -441,6 +487,7 @@ function StudioApp() {
         ) : (
           <ParentalConsentCard
             child={activeChild}
+            teacherName={getEffectiveTeacherSettings(family, activeChild).persona.displayName}
             onAcceptConsent={handleAcceptConsent}
             onBack={() => setActiveView('launcher')}
           />
@@ -466,6 +513,11 @@ function StudioApp() {
           sessions={sessions}
           labelMode={family.curriculumLabelMode}
           curriculumFramework={family.curriculumFramework ?? 'nerdc'}
+          coachPersona={family.coachPersona}
+          voiceIntonation={family.voiceIntonation}
+          onChangeFamilyTeacherPrefs={(persona, intonation) =>
+            void handleUpdateFamilyTeacherPrefs(persona, intonation)
+          }
           onChangeLabelMode={(mode) => void handleChangeLabelMode(mode)}
           onSelectChild={(child) => {
             setLaunchTarget(null);

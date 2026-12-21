@@ -17,6 +17,12 @@ export type LevelBand = 'nursery' | 'primary' | 'jss' | 'sss' | 'adaptive';
 export type MasteryStatus = 'not_assessed' | 'developing' | 'proficient' | 'mastered';
 export type CurriculumTerm = 'Term 1' | 'Term 2' | 'Term 3' | 'Continuous';
 export type StudioDeskMode = 'play_desk' | 'focus_desk' | 'exam_desk';
+export type CoachPersonaId = 'aunty_ada' | 'uncle_tunde' | 'malam_musa' | 'coach_sunny';
+export type VoiceIntonation =
+  | 'nigerian_warm'
+  | 'nigerian_crisp'
+  | 'british_clear'
+  | 'neutral_global';
 
 export interface FluencyHistoryEntry {
   wcpm: number;
@@ -33,6 +39,8 @@ export interface FamilyProfile {
   email: string;
   curriculumLabelMode: CurriculumLabelMode;
   curriculumFramework?: CurriculumFramework;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   seededStarterProfiles: boolean;
   consentAccepted?: boolean;
   consentAcceptedAt?: string;
@@ -58,6 +66,8 @@ export interface ChildProfile {
   readingSpeed: ReadingSpeed;
   visualSupportLevel: VisualSupportLevel;
   avatarKey: string;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   favoriteSubjects: string[];
   parentGuidanceNote: string;
   lastTopicSummary: string;

@@ -35,6 +35,16 @@
           "enum": ["nerdc", "uk", "us", "ib"],
           "description": "Curriculum standard alignment lens chosen by the family."
         },
+        "coachPersona": {
+          "type": "string",
+          "enum": ["aunty_ada", "uncle_tunde", "malam_musa", "coach_sunny"],
+          "description": "Default teacher persona selected by the family."
+        },
+        "voiceIntonation": {
+          "type": "string",
+          "enum": ["nigerian_warm", "nigerian_crisp", "british_clear", "neutral_global"],
+          "description": "Preferred speaking accent and classroom intonation."
+        },
         "seededStarterProfiles": {
           "type": "boolean",
           "description": "Indicates starter sibling profiles have been initialized."
@@ -133,6 +143,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 40
+        },
+        "coachPersona": {
+          "type": "string",
+          "enum": ["aunty_ada", "uncle_tunde", "malam_musa", "coach_sunny"],
+          "description": "Optional per-child teacher persona override."
+        },
+        "voiceIntonation": {
+          "type": "string",
+          "enum": ["nigerian_warm", "nigerian_crisp", "british_clear", "neutral_global"],
+          "description": "Optional per-child speaking intonation override."
         },
         "favoriteSubjects": {
           "type": "array"

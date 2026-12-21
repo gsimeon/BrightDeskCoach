@@ -13,11 +13,18 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { getEffectiveTeacherSettings } from '../data/coachPersonas';
 import { SceneMotionPreset, VideoLessonScene } from '../data/lessonMedia';
-import { WavAudioPlayer } from '../lib/audioEngine';
+import { pickBrowserVoiceForTeacher, WavAudioPlayer } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
 import { loadCachedSceneAudio, saveCachedSceneAudio } from '../lib/offlinePacks';
-import { CoachingLanguage, LevelBand, ReadingSpeed } from '../types';
+import {
+  CoachingLanguage,
+  CoachPersonaId,
+  LevelBand,
+  ReadingSpeed,
+  VoiceIntonation,
+} from '../types';
 import { InteractiveStageWidget } from './InteractiveStageWidgets';
 import { StemDiagramVisual } from './StemDiagramVisual';
 
@@ -31,6 +38,8 @@ interface LessonVideoPlayerProps {
   subject?: string;
   topic?: string;
   levelBand?: LevelBand;
+  coachPersona?: CoachPersonaId;
+  voiceIntonation?: VoiceIntonation;
   onStartCoachPractice: () => void;
 }
 
@@ -58,8 +67,12 @@ export function LessonVideoPlayer({
   subject,
   topic,
   levelBand = 'primary',
+  coachPersona,
+  voiceIntonation,
   onStartCoachPractice,
 }: LessonVideoPlayerProps) {
+  const { persona: activeTeacher, intonation: activeIntonation } =
+    getEffectiveTeacherSettings({ coachPersona, voiceIntonation });
   const [sceneIndex, setSceneIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasCompleted, setHasCompleted] = useState(false);
@@ -138,7 +151,7 @@ export function LessonVideoPlayer({
     try {
       speechFinishedRef.current = false;
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang =
+      const preferredLang =
         coachingLanguage === 'french'
           ? 'fr-FR'
           : coachingLanguage === 'spanish'
@@ -149,9 +162,18 @@ export function LessonVideoPlayer({
                 ? 'sw-KE'
                 : coachingLanguage === 'arabic'
                   ? 'ar-SA'
-                  : 'en-US';
-      utterance.rate =
+                  : activeIntonation.bcp47Locale;
+      utterance.lang = preferredLang;
+      const baseRate =
         readingSpeed === 'gentle' ? 0.85 : readingSpeed === 'brisk' ? 1.1 : 0.96;
+      utterance.rate = Math.min(1.3, Math.max(0.75, baseRate * activeTeacher.voiceRateMultiplier));
+      utterance.pitch = activeTeacher.voicePitch;
+      const matchedVoice = pickBrowserVoiceForTeacher({
+        preferredLang,
+        isNigerian: activeIntonation.isNigerian,
+        preferFemaleVoice: activeTeacher.preferFemaleVoice,
+      });
+      if (matchedVoice) utterance.voice = matchedVoice;
       utterance.onend = () => {
         speechFinishedRef.current = true;
       };
@@ -169,7 +191,7 @@ export function LessonVideoPlayer({
       speechFinishedRef.current = true;
       return;
     }
-    const cacheKey = `${scene.id}:${readingSpeed}`;
+    const cacheKey = `${scene.id}:${readingSpeed}:${activeTeacher.id}:${activeIntonation.id}`;
     const memCached = naturalAudioCacheRef.current.get(cacheKey);
     if (memCached && wavPlayerRef.current) {
       speechFinishedRef.current = false;
@@ -193,7 +215,7 @@ export function LessonVideoPlayer({
   async function handlePlayNaturalSceneVoice() {
     if (!currentScene || loadingNaturalVoice) return;
     stopSpeech();
-    const cacheKey = `${currentScene.id}:${readingSpeed}`;
+    const cacheKey = `${currentScene.id}:${readingSpeed}:${activeTeacher.id}:${activeIntonation.id}`;
     const memCached = naturalAudioCacheRef.current.get(cacheKey);
     if (memCached && wavPlayerRef.current) {
       await wavPlayerRef.current.playBase64Wav(memCached);
@@ -218,6 +240,9 @@ export function LessonVideoPlayer({
         body: JSON.stringify({
           text: currentScene.narration,
           readingSpeed,
+          coachPersona: activeTeacher.id,
+          voiceIntonation: activeIntonation.id,
+          coachingLanguage,
         }),
       });
       if (!res.ok) {
@@ -436,7 +461,7 @@ export function LessonVideoPlayer({
               ) : (
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Coach Voice</span>
+              <span>Hear {activeTeacher.displayName}</span>
             </button>
 
             <button

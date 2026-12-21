@@ -48,6 +48,8 @@ service cloud.firestore {
           'email',
           'curriculumLabelMode',
           'curriculumFramework',
+          'coachPersona',
+          'voiceIntonation',
           'seededStarterProfiles',
           'consentAccepted',
           'consentAcceptedAt',
@@ -69,6 +71,8 @@ service cloud.firestore {
         && data.email.size() <= 160
         && data.curriculumLabelMode in ['dual', 'primary', 'grade']
         && (!('curriculumFramework' in data) || data.curriculumFramework in ['nerdc', 'uk', 'us', 'ib'])
+        && (!('coachPersona' in data) || data.coachPersona in ['aunty_ada', 'uncle_tunde', 'malam_musa', 'coach_sunny'])
+        && (!('voiceIntonation' in data) || data.voiceIntonation in ['nigerian_warm', 'nigerian_crisp', 'british_clear', 'neutral_global'])
         && data.seededStarterProfiles is bool
         && (!('consentAccepted' in data) || data.consentAccepted is bool)
         && (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is string && data.consentAcceptedAt.size() <= 40))
@@ -119,6 +123,8 @@ service cloud.firestore {
           'readingSpeed',
           'visualSupportLevel',
           'avatarKey',
+          'coachPersona',
+          'voiceIntonation',
           'favoriteSubjects',
           'parentGuidanceNote',
           'lastTopicSummary',
@@ -147,6 +153,8 @@ service cloud.firestore {
         && data.readingSpeed in ['gentle', 'steady', 'brisk']
         && data.visualSupportLevel in ['high_visual', 'balanced', 'study_desk']
         && data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 40
+        && (!('coachPersona' in data) || data.coachPersona in ['aunty_ada', 'uncle_tunde', 'malam_musa', 'coach_sunny'])
+        && (!('voiceIntonation' in data) || data.voiceIntonation in ['nigerian_warm', 'nigerian_crisp', 'british_clear', 'neutral_global'])
         && data.favoriteSubjects is list
         && data.favoriteSubjects.size() >= 1
         && data.favoriteSubjects.size() <= 8
@@ -284,6 +292,8 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'curriculumFramework', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'curriculumLabelMode', 'curriculumFramework', 'coachPersona', 'voiceIntonation', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['coachPersona', 'voiceIntonation', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['seededStarterProfiles', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'consentAccepted',
@@ -331,8 +341,15 @@ service cloud.firestore {
               'pauseToleranceMs',
               'readingSpeed',
               'visualSupportLevel',
+              'coachPersona',
+              'voiceIntonation',
               'favoriteSubjects',
               'parentGuidanceNote',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'coachPersona',
+              'voiceIntonation',
               'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
