@@ -24,6 +24,16 @@ export interface VideoPauseQuestion {
   explanation: string;
 }
 
+export interface BilingualAudioCard {
+  id: string;
+  englishText: string;
+  localText: string;
+  phoneticGuide: string;
+  spokenPhrase: string;
+  culturalNote?: string;
+  accentColor: string;
+}
+
 export interface VideoLessonScene {
   id: string;
   title: string;
@@ -35,6 +45,7 @@ export interface VideoLessonScene {
   motionPreset: SceneMotionPreset;
   durationMs: number;
   diagramKind?: StemDiagramKind;
+  localSubtitle?: string;
   pauseQuestion?: VideoPauseQuestion;
 }
 
@@ -45,8 +56,10 @@ export interface LessonMediaBundle {
   headline: string;
   writeUp: string;
   coachingLanguage: CoachingLanguage;
+  localSceneTag?: string;
   diagramKind?: StemDiagramKind;
   pictureCues: PictureWordCue[];
+  bilingualCards?: BilingualAudioCard[];
   videoTitle?: string;
   videoScenes?: VideoLessonScene[];
 }
@@ -58,6 +71,11 @@ export const LESSON_IMAGE_ASSETS = {
   phonicsWords: '/src/assets/images/lesson_phonics_words_1797003926162.jpg',
   greetingsWorld: '/src/assets/images/lesson_greetings_world_1797003926352.jpg',
   plantsNature: '/src/assets/images/lesson_plants_nature_1797003926660.jpg',
+  ngMarketCounting: '/src/assets/images/ng_market_counting_1797861700941.jpg',
+  ngVillageAnimals: '/src/assets/images/ng_village_animals_1797861701899.jpg',
+  ngHomeGreetings: '/src/assets/images/ng_home_greetings_1797861701640.jpg',
+  ngNatureRain: '/src/assets/images/ng_nature_rain_1797861702156.jpg',
+  ngClassroomReading: '/src/assets/images/ng_classroom_reading_1797861701731.jpg',
 } as const;
 
 const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
@@ -118,8 +136,8 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       {
         id: 'colors-4',
         title: 'Your Turn to Play',
-        caption: 'Tap Start Lesson to name colors and shapes with Coach Sunny!',
-        narration: 'You know your colors and shapes so well! Ready to play a quick game with Coach Sunny?',
+        caption: 'Tap Start Lesson to name colors and shapes with {teacherName}!',
+        narration: 'You know your colors and shapes so well! Ready to play a quick game with {teacherName}?',
         focusLabel: 'Ready to Practice',
         imageUrl: LESSON_IMAGE_ASSETS.colorsShapes,
         objectPosition: '50% 50%',
@@ -131,66 +149,67 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
 
   counting: {
     key: 'counting',
-    imageUrl: LESSON_IMAGE_ASSETS.countingFruits,
-    imageAlt: 'Glossy red apples and colorful wooden counting blocks lined up in a sunny classroom',
-    headline: 'Count Slowly with Apples & Blocks',
+    imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+    imageAlt: 'Sunlit Nigerian fruit stall with golden mangoes, bright oranges, yellow bananas, and woven baskets',
+    headline: 'Count Slowly at the Fruit Stall',
     writeUp:
-      'Point to each red apple and wooden block along the table. Counting slowly from one to five helps us see how many are in a row.',
+      'Point to each golden mango, sweet orange, and yellow banana in the market baskets. Counting slowly one by one helps us know how many are in a group!',
     coachingLanguage: 'english',
+    localSceneTag: 'Nigerian Fruit Stall · 1 to 10 & Addition',
     pictureCues: [
-      { word: '1 · 2 · 3', spokenText: 'One, two, three! Count three apples slowly.', cueKind: 'number', accentColor: '#0284C7', symbol: '123' },
-      { word: '4 · 5', spokenText: 'Four, five! Five fingers on one hand.', cueKind: 'number', accentColor: '#059669', symbol: '45' },
-      { word: 'Add +1', spokenText: 'One more makes the group bigger!', cueKind: 'number', accentColor: '#D97706', symbol: '+1' },
+      { word: '1 · 2 · 3 Mangoes', spokenText: 'One, two, three golden mangoes in the first basket!', cueKind: 'number', accentColor: '#0284C7', symbol: '123' },
+      { word: '4 · 5 Bananas', spokenText: 'Four, five! Five bright bananas ready to share.', cueKind: 'number', accentColor: '#059669', symbol: '45' },
+      { word: 'Add +1 More', spokenText: 'When we put one more mango in the basket, our group gets bigger!', cueKind: 'number', accentColor: '#D97706', symbol: '+1' },
     ],
-    videoTitle: 'Counting & Adding Story Video',
+    videoTitle: 'Market Basket Counting Video',
     videoScenes: [
       {
         id: 'count-1',
-        title: 'Point and Count Slowly',
-        caption: 'Start on the left side and tap one block or apple at a time.',
-        narration: 'Let us count together slowly! Start at the blue block on the left and count one, two, three.',
+        title: 'Point and Count Mangoes',
+        caption: 'Start on the left basket and tap one golden mango at a time.',
+        narration: 'Welcome to the sunny fruit stall! Let us point and count the golden mangoes together slowly: one, two, three!',
         focusLabel: '1 · 2 · 3',
-        imageUrl: LESSON_IMAGE_ASSETS.countingFruits,
-        objectPosition: '22% 65%',
-        motionPreset: 'pan-right',
-        durationMs: 6500,
-      },
-      {
-        id: 'count-2',
-        title: 'Keep Going to Five',
-        caption: 'After three comes four and five! The last number tells how many.',
-        narration: 'Keep going right along the table: four, five! The last number we say tells us how many are in all.',
-        focusLabel: '4 · 5',
-        imageUrl: LESSON_IMAGE_ASSETS.countingFruits,
-        objectPosition: '60% 65%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+        objectPosition: '28% 68%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
       },
       {
-        id: 'count-3',
-        title: 'Put Groups Together',
-        caption: 'Two red apples plus two more apples makes four apples altogether!',
-        narration: 'When we put two apples and two more apples together, we count one, two, three, four apples in all!',
-        focusLabel: '2 + 2 = 4',
+        id: 'count-2',
+        title: 'Count Blocks up to Five',
+        caption: 'After three comes four and five! The last number tells how many.',
+        narration: 'Keep counting right across the table: four, five! Remember, the last number we say tells us how many are in all.',
+        focusLabel: '4 · 5',
         imageUrl: LESSON_IMAGE_ASSETS.countingFruits,
-        objectPosition: '82% 65%',
+        objectPosition: '58% 65%',
+        motionPreset: 'pan-right',
+        durationMs: 6500,
+      },
+      {
+        id: 'count-3',
+        title: 'Put Market Baskets Together',
+        caption: 'Two sweet oranges plus two more oranges makes four oranges altogether!',
+        narration: 'Look at the bright orange baskets! If we put two oranges and two more oranges together, we count one, two, three, four oranges!',
+        focusLabel: '2 + 2 = 4',
+        imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+        objectPosition: '48% 65%',
         motionPreset: 'pan-left',
         durationMs: 7000,
         pauseQuestion: {
-          prompt: 'Pause & Count: What is 2 apples plus 2 more apples?',
-          choices: ['4 apples', '2 apples', '5 apples'],
-          expectedChoice: '4 apples',
-          explanation: 'Count all together: 1, 2, 3, 4 red apples!',
+          prompt: 'Pause & Count: What is 2 sweet oranges plus 2 more oranges?',
+          choices: ['4 oranges', '2 oranges', '5 oranges'],
+          expectedChoice: '4 oranges',
+          explanation: 'Count all together: 1, 2, 3, 4 sweet oranges!',
         },
       },
       {
         id: 'count-4',
-        title: 'Count with Coach Sunny',
-        caption: 'Now tap Start Lesson to count and add together!',
-        narration: 'Wonderful counting! Now tap Start Lesson to count apples with Coach Sunny.',
+        title: 'Count with {teacherName}',
+        caption: 'Tap Start Lesson to count mangoes, bananas, and Naira coins with {teacherName}!',
+        narration: 'Wonderful counting! Tap Start Lesson to count fruits and coins with {teacherName}.',
         focusLabel: 'Ready to Count',
-        imageUrl: LESSON_IMAGE_ASSETS.countingFruits,
-        objectPosition: '50% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngClassroomReading,
+        objectPosition: '24% 62%',
         motionPreset: 'gentle-rise',
         durationMs: 5500,
       },
@@ -199,63 +218,64 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
 
   animals: {
     key: 'animals',
-    imageUrl: LESSON_IMAGE_ASSETS.animalFriends,
-    imageAlt: 'Friendly spotted cow, cheerful yellow duckling, and playful baby lion cub on a sunny meadow',
-    headline: 'Meet Friendly Animal Pals',
+    imageUrl: LESSON_IMAGE_ASSETS.ngVillageAnimals,
+    imageAlt: 'Spotted cow, swimming ducks, and smiling lion cub by a sunny savannah stream',
+    headline: 'Meet Friendly Meadow & Savannah Pals',
     writeUp:
-      'Say hello to our three meadow friends: a gentle spotted cow, a cheerful yellow duck, and a smiling lion cub. Every animal makes its own special sound!',
+      'Say hello to our sunny stream friends: a gentle spotted cow on the grass, two white ducks swimming in cool water, and playful lion cubs under the acacia tree!',
     coachingLanguage: 'english',
+    localSceneTag: 'Savannah Stream · Sounds & Habitats',
     pictureCues: [
-      { word: 'Cow · Moo', spokenText: 'The spotted cow says Moo!', cueKind: 'sound', accentColor: '#0284C7', symbol: 'Moo' },
-      { word: 'Duck · Quack', spokenText: 'The yellow duck says Quack quack!', cueKind: 'sound', accentColor: '#D97706', symbol: 'Quack' },
-      { word: 'Lion · Roar', spokenText: 'The baby lion says Roar!', cueKind: 'sound', accentColor: '#DC2626', symbol: 'Roar' },
+      { word: 'Cow · Moo', spokenText: 'The gentle spotted cow says Moo!', cueKind: 'sound', accentColor: '#0284C7', symbol: 'Moo' },
+      { word: 'Ducks · Quack', spokenText: 'Two white ducks splash in the stream and say Quack quack!', cueKind: 'sound', accentColor: '#D97706', symbol: 'Quack' },
+      { word: 'Lion · Roar', spokenText: 'Under the green acacia tree, the lion cub gives a friendly Roar!', cueKind: 'sound', accentColor: '#DC2626', symbol: 'Roar' },
     ],
     videoTitle: 'Animal Friends & Sounds Video',
     videoScenes: [
       {
         id: 'animal-1',
         title: 'Meet the Spotted Cow',
-        caption: 'A big friendly cow wears a gold bell and says "Moo!"',
-        narration: 'First, say hello to the spotted cow! Look at her shiny bell. A gentle cow says Moo!',
+        caption: 'On the green grass beside the stream, a friendly cow says "Moo!"',
+        narration: 'First, look on the right side by the cool stream! Can you say Moo like our gentle spotted cow?',
         focusLabel: 'Cow · "Moo"',
-        imageUrl: LESSON_IMAGE_ASSETS.animalFriends,
-        objectPosition: '30% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngVillageAnimals,
+        objectPosition: '76% 58%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
       },
       {
         id: 'animal-2',
-        title: 'Meet the Yellow Duckling',
-        caption: 'In the middle, a little yellow duck flaps its wing and says "Quack!"',
-        narration: 'Right in the middle is a happy little duck! Can you say Quack quack with the duckling?',
+        title: 'Meet the Swimming Ducks',
+        caption: 'In the sparkling blue water, two white ducks splash and say "Quack!"',
+        narration: 'Right in the sparkling blue water swim happy white ducks! Flap your hands and say Quack quack!',
         focusLabel: 'Duck · "Quack"',
-        imageUrl: LESSON_IMAGE_ASSETS.animalFriends,
-        objectPosition: '50% 60%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngVillageAnimals,
+        objectPosition: '50% 68%',
         motionPreset: 'gentle-rise',
         durationMs: 6500,
         pauseQuestion: {
-          prompt: 'Pause & Listen: Which animal friend says "Quack, quack!"?',
-          choices: ['Yellow Duck', 'Spotted Cow', 'Lion Cub'],
-          expectedChoice: 'Yellow Duck',
-          explanation: 'The cheerful yellow duckling says Quack, quack!',
+          prompt: 'Pause & Listen: Which animal friend swims in the water and says "Quack, quack!"?',
+          choices: ['White Duck', 'Spotted Cow', 'Lion Cub'],
+          expectedChoice: 'White Duck',
+          explanation: 'The cheerful ducks swim in the stream and say Quack, quack!',
         },
       },
       {
         id: 'animal-3',
-        title: 'Meet the Playful Lion Cub',
-        caption: 'On the sunny grass, a fuzzy lion cub stretches its paws and lets out a gentle "Roar!"',
-        narration: 'And look on the right! A friendly baby lion loves to smile and give a big playful Roar!',
+        title: 'Meet the Lion Cubs',
+        caption: 'In the cool shade of the acacia tree, playful lion cubs let out a gentle "Roar!"',
+        narration: 'Now look under the shady green acacia tree! Two smiling lion cubs stretch their paws and give a big gentle Roar!',
         focusLabel: 'Lion · "Roar"',
-        imageUrl: LESSON_IMAGE_ASSETS.animalFriends,
-        objectPosition: '76% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngVillageAnimals,
+        objectPosition: '28% 58%',
         motionPreset: 'pan-left',
         durationMs: 7000,
       },
       {
         id: 'animal-4',
         title: 'Play Animal Sounds!',
-        caption: 'Ready to tell Coach Sunny what each animal friend says?',
-        narration: 'Great listening! Tap Start Lesson to match animal sounds with Coach Sunny.',
+        caption: 'Ready to tell {teacherName} what each animal friend says?',
+        narration: 'Great listening! Tap Start Lesson to match animal sounds with {teacherName}.',
         focusLabel: 'Ready to Play',
         imageUrl: LESSON_IMAGE_ASSETS.animalFriends,
         objectPosition: '50% 50%',
@@ -271,8 +291,9 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
     imageAlt: 'Friendly orange cat beside a bright yellow pen and cozy blue bed in a sunny room',
     headline: 'Picture Sounds & First Words',
     writeUp:
-      'Look at three picture words in this sunny room: a furry orange cat, a bright yellow pen, and a cozy blue bed. Hear the middle sound in each word!',
+      'Look at three picture words in this sunny room: a furry orange cat, a bright yellow pen, and a cozy blue bed. Hear the middle vowel sound in every word!',
     coachingLanguage: 'english',
+    localSceneTag: 'Pre-Reader Phonics · Sound Blending',
     pictureCues: [
       { word: 'Cat (/a/)', spokenText: 'Cuh, ah, tuh. Cat! Cat has the short ah sound.', cueKind: 'word', accentColor: '#D97706', symbol: 'a' },
       { word: 'Pen (/e/)', spokenText: 'Puh, eh, nuh. Pen! Pen has the short eh sound.', cueKind: 'word', accentColor: '#0284C7', symbol: 'e' },
@@ -310,20 +331,20 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       },
       {
         id: 'phonics-3',
-        title: 'Short /e/ as in Bed',
-        caption: 'Behind the cat is a blue bed: b — e — d makes "bed".',
-        narration: 'Behind the cat sits a cozy blue bed! Buh, eh, duh makes bed. Pen and bed share the same eh sound!',
-        focusLabel: 'b · e · d -> bed',
-        imageUrl: LESSON_IMAGE_ASSETS.phonicsWords,
-        objectPosition: '75% 45%',
+        title: 'Read in Our Sunny Classroom',
+        caption: 'Open storybooks together: b — e — d makes "bed" and b — oo — k makes "book".',
+        narration: 'Look at our bright reading corner! Sound out every picture word one letter at a time.',
+        focusLabel: 'Read Picture Words',
+        imageUrl: LESSON_IMAGE_ASSETS.ngClassroomReading,
+        objectPosition: '58% 60%',
         motionPreset: 'pan-left',
         durationMs: 7000,
       },
       {
         id: 'phonics-4',
         title: 'Sound Out Words Together',
-        caption: 'Tap Start Lesson to blend and match words with Coach Sunny!',
-        narration: 'Awesome sound spotting! Tap Start Lesson to blend fun words with Coach Sunny.',
+        caption: 'Tap Start Lesson to blend and match words with {teacherName}!',
+        narration: 'Awesome sound spotting! Tap Start Lesson to blend fun words with {teacherName}.',
         focusLabel: 'Ready to Blend',
         imageUrl: LESSON_IMAGE_ASSETS.phonicsWords,
         objectPosition: '50% 50%',
@@ -606,8 +627,8 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       {
         id: 'fr-4',
         title: 'Practice Speaking French',
-        caption: 'Tap Start Lesson to greet Coach Sunny in French!',
-        narration: 'Tres bien! Tap Start Lesson to practice Bonjour and Merci with Coach Sunny.',
+        caption: 'Tap Start Lesson to greet {teacherName} in French!',
+        narration: 'Tres bien! Tap Start Lesson to practice Bonjour and Merci with {teacherName}.',
         focusLabel: 'C’est parti!',
         imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
         objectPosition: '50% 45%',
@@ -674,8 +695,8 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       {
         id: 'es-4',
         title: 'Practice Speaking Spanish',
-        caption: 'Tap Start Lesson to talk in Spanish with Coach Sunny!',
-        narration: 'Muy bien! Tap Start Lesson to practice Hola and Gracias with Coach Sunny.',
+        caption: 'Tap Start Lesson to talk in Spanish with {teacherName}!',
+        narration: 'Muy bien! Tap Start Lesson to practice Hola and Gracias with {teacherName}.',
         focusLabel: '¡Vamos!',
         imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
         objectPosition: '50% 45%',
@@ -687,24 +708,25 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
 
   nature: {
     key: 'nature',
-    imageUrl: LESSON_IMAGE_ASSETS.plantsNature,
-    imageAlt: 'Green sprout growing from rich soil with rain drops and a warm smiling sun',
-    headline: 'Sun, Rain & Growing Plants',
+    imageUrl: LESSON_IMAGE_ASSETS.ngNatureRain,
+    imageAlt: 'Green mango seedling growing in rich Nigerian garden soil under sparkling raindrops and golden sunbeams',
+    headline: 'Sun, Rain & Growing Garden Plants',
     writeUp:
-      'Watch how a tiny green sprout drinks cool water from raindrops and reaches up for warm golden sunlight to grow strong leaves and roots!',
+      'Watch how a tiny mango seedling drinks cool rainwater through its roots and opens bright green leaves toward warm golden sunlight!',
     coachingLanguage: 'english',
+    localSceneTag: 'Home Garden Science · Plants & Weather',
     pictureCues: [
-      { word: 'Soil & Roots', spokenText: 'Roots hold the plant steady in rich brown soil.', cueKind: 'nature', accentColor: '#92400E', symbol: '▼' },
-      { word: 'Water Drops', spokenText: 'Cool raindrops give the green leaves a drink.', cueKind: 'nature', accentColor: '#0284C7', symbol: '●' },
-      { word: 'Warm Sun', spokenText: 'Golden sunshine helps green leaves make food.', cueKind: 'nature', accentColor: '#D97706', symbol: '☀' },
+      { word: 'Soil & Roots', spokenText: 'Roots hold the mango plant steady in rich brown soil.', cueKind: 'nature', accentColor: '#92400E', symbol: '▼' },
+      { word: 'Rain Drops', spokenText: 'Cool raindrops give the garden leaves a fresh drink.', cueKind: 'nature', accentColor: '#0284C7', symbol: '●' },
+      { word: 'Warm Sun', spokenText: 'Golden sunshine helps green leaves make plant food.', cueKind: 'nature', accentColor: '#D97706', symbol: '☀' },
     ],
-    videoTitle: 'How Plants Grow Science Video',
+    videoTitle: 'How Garden Plants Grow Video',
     videoScenes: [
       {
         id: 'plant-1',
-        title: 'Roots in the Soil',
-        caption: 'Tiny roots stretch down into soft brown soil to hold the sprout.',
-        narration: 'Look beneath the green sprout! Roots stretch into rich brown soil to drink water and hold steady.',
+        title: 'Roots in Rich Soil',
+        caption: 'Tiny roots stretch down into soft brown soil to hold the young mango sprout.',
+        narration: 'Look closely at our mango seedling! Underneath the soil, roots stretch deep to drink water and hold the plant steady.',
         focusLabel: 'Soil & Roots',
         imageUrl: LESSON_IMAGE_ASSETS.plantsNature,
         objectPosition: '50% 82%',
@@ -714,11 +736,11 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       {
         id: 'plant-2',
         title: 'Cool Raindrops Fall',
-        caption: 'Blue clouds send gentle raindrops so the thirsty plant can drink.',
-        narration: 'Gentle blue clouds drop cool rain onto the leaves and down into the soil.',
+        caption: 'Gentle rain sprinkles down onto the green garden leaves and into the soil.',
+        narration: 'Sparkling raindrops fall softly across the tropical garden so every thirsty plant can drink.',
         focusLabel: 'Water & Rain',
-        imageUrl: LESSON_IMAGE_ASSETS.plantsNature,
-        objectPosition: '36% 26%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngNatureRain,
+        objectPosition: '48% 36%',
         motionPreset: 'pan-right',
         durationMs: 6500,
         pauseQuestion: {
@@ -731,21 +753,21 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
       {
         id: 'plant-3',
         title: 'Warm Golden Sunlight',
-        caption: 'Bright warm sunlight shines on green leaves to help them grow tall.',
-        narration: 'The warm golden sun shines bright light on the leaves so the sprout can grow big and strong!',
+        caption: 'Bright sunbeams shine on green leaves and help flowers bloom for butterflies.',
+        narration: 'Now warm golden sunbeams shine across the mango leaves while a butterfly visits bright yellow flowers!',
         focusLabel: 'Sunlight & Growth',
-        imageUrl: LESSON_IMAGE_ASSETS.plantsNature,
-        objectPosition: '68% 30%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngNatureRain,
+        objectPosition: '28% 60%',
         motionPreset: 'pan-left',
         durationMs: 6500,
       },
       {
         id: 'plant-4',
         title: 'Talk About Nature',
-        caption: 'Tap Start Lesson to explore plants and nature with Coach Sunny!',
-        narration: 'You learned what every plant needs: soil, water, air, and sunlight! Tap Start Lesson to talk with Coach Sunny.',
+        caption: 'Tap Start Lesson to explore plants and weather with {teacherName}!',
+        narration: 'You learned what every plant needs: soil, water, air, and sunlight! Tap Start Lesson to talk with {teacherName}.',
         focusLabel: 'Ready to Explore',
-        imageUrl: LESSON_IMAGE_ASSETS.plantsNature,
+        imageUrl: LESSON_IMAGE_ASSETS.ngNatureRain,
         objectPosition: '50% 50%',
         motionPreset: 'gentle-rise',
         durationMs: 5500,
@@ -755,54 +777,55 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
 
   sentences: {
     key: 'sentences',
-    imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-    imageAlt: 'Happy children waving and sharing friendly stories in a sunny garden',
+    imageUrl: LESSON_IMAGE_ASSETS.ngClassroomReading,
+    imageAlt: 'Children sitting on cushions reading bright picture storybooks in a sunlit Nigerian classroom',
     headline: 'Picture Stories & Friendly Words',
     writeUp:
-      'Every picture tells a story! Look at who is in the garden, what they are doing, and use bright clear words to share what you see.',
+      'Every picture tells a rich story! Look closely at who is in the room or courtyard, what they are holding or doing, and say a bright complete sentence.',
     coachingLanguage: 'english',
+    localSceneTag: 'Reading Corner · Picture Story Telling',
     pictureCues: [
-      { word: 'Who?', spokenText: 'Who is in the picture? Three happy friends!', cueKind: 'word', accentColor: '#0284C7', symbol: '☺' },
-      { word: 'Action', spokenText: 'What are they doing? Waving hello and smiling!', cueKind: 'word', accentColor: '#059669', symbol: '▶' },
-      { word: 'Where?', spokenText: 'Where are they? In a sunny flower garden!', cueKind: 'nature', accentColor: '#D97706', symbol: '✦' },
+      { word: 'Who?', spokenText: 'Who is in the reading corner? Three happy classmates!', cueKind: 'word', accentColor: '#0284C7', symbol: '☺' },
+      { word: 'Action', spokenText: 'What are they doing? Reading picture books together!', cueKind: 'word', accentColor: '#059669', symbol: '▶' },
+      { word: 'Where?', spokenText: 'Where are they? In a sunlit classroom reading corner!', cueKind: 'nature', accentColor: '#D97706', symbol: '✦' },
     ],
     videoTitle: 'Build a Picture Story Video',
     videoScenes: [
       {
         id: 'story-1',
         title: 'First: Name Who',
-        caption: 'Start by naming who is in the picture: "Three friends..."',
-        narration: 'Every good story starts with Who! Look at the picture and name who you see: three happy friends.',
+        caption: 'Start by naming who is in the picture: "Three classmates..."',
+        narration: 'Every good story starts with Who! Look at our reading corner and name who you see: three smiling friends.',
         focusLabel: 'Who: Three Friends',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '48% 58%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngClassroomReading,
+        objectPosition: '72% 56%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
       },
       {
         id: 'story-2',
         title: 'Next: Tell What They Do',
-        caption: 'Add an action word: "...wave hello under the rainbow!"',
-        narration: 'Now add what they are doing! Three happy friends wave hello with big smiles.',
-        focusLabel: 'Action: Wave Hello',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '50% 35%',
+        caption: 'Add an action word: "...read bright picture books together!"',
+        narration: 'Now add what they are doing! The three friends sit on colorful cushions and read an illustrated storybook.',
+        focusLabel: 'Action: Read Books',
+        imageUrl: LESSON_IMAGE_ASSETS.ngClassroomReading,
+        objectPosition: '36% 62%',
         motionPreset: 'gentle-rise',
         durationMs: 6500,
         pauseQuestion: {
-          prompt: 'Pause & Build: Which action word fits what the friends are doing?',
-          choices: ['wave', 'sleep', 'dig'],
-          expectedChoice: 'wave',
-          explanation: 'The friends wave hello under the bright rainbow!',
+          prompt: 'Pause & Build: Which action word fits what the classmates are doing?',
+          choices: ['read', 'swim', 'sleep'],
+          expectedChoice: 'read',
+          explanation: 'The classmates read bright picture books together!',
         },
       },
       {
         id: 'story-3',
-        title: 'Put It All Together',
-        caption: '"Three friends wave hello in the sunny garden!" That is a complete thought.',
-        narration: 'Put both parts together: Three friends wave hello in the sunny garden! That makes a full sentence.',
-        focusLabel: 'Complete Sentence',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
+        title: 'Morning Courtyard Welcome',
+        caption: 'Look at another scene: "Grandpa and Grandma wave hello at sunrise!"',
+        narration: 'Look at our family courtyard at sunrise! Grandparents wave warmly as children run to greet them. Tell {teacherName} what happens next!',
+        focusLabel: 'Complete Story',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
         objectPosition: '50% 50%',
         motionPreset: 'pan-right',
         durationMs: 6500,
@@ -812,38 +835,93 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
 
   yoruba: {
     key: 'yoruba',
-    imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-    imageAlt: 'Smiling children waving warmly under a rainbow in Yorùbá class',
-    headline: 'Ẹ kú àárọ̀! Friendly Yorùbá Greetings',
+    imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+    imageAlt: 'Nigerian grandparents, mother, and children greeting warmly at sunrise in colorful Ankara attire',
+    headline: 'Ẹ kú àárọ̀! Yorùbá Courtyard & Market Stories',
     writeUp:
-      'Greet friends and elders with warmth in Yorùbá! Say "Ẹ kú àárọ̀" in the morning, "Ẹ ṣé" to say thank you, and count "Ọ̀kan, èjì, ẹ̀ta" (1, 2, 3).',
+      'Greet elders and friends with warm respect in Yorùbá! Say "Ẹ kú àárọ̀" (Good morning), "Ẹ ṣé" (Thank you), and count fresh mangoes at the market: "Ọ̀kan, èjì, ẹ̀ta, ẹ̀rin".',
     coachingLanguage: 'yoruba',
+    localSceneTag: 'Yorùbá Heritage · Greetings & Market Counting',
     pictureCues: [
-      { word: 'Ẹ kú àárọ̀', spokenText: 'Eh koo ah-roh! Good morning in Yoruba.', cueKind: 'word', accentColor: '#0284C7', symbol: '☀' },
-      { word: 'Ẹ ṣé', spokenText: 'Eh sheh! Thank you respectfully in Yoruba.', cueKind: 'word', accentColor: '#059669', symbol: '★' },
-      { word: 'Ọ̀kan · Èjì · Ẹ̀ta', spokenText: 'Oh-kan, eh-jee, eh-ta! One, two, three in Yoruba.', cueKind: 'number', accentColor: '#D97706', symbol: '123' },
+      { word: 'Ẹ kú àárọ̀', spokenText: 'Eh koo ah-roh! Good morning respectfully in Yoruba.', cueKind: 'word', accentColor: '#0284C7', symbol: '☀' },
+      { word: 'Ẹ ṣé púpọ̀', spokenText: 'Eh sheh poo-poh! Thank you very much in Yoruba.', cueKind: 'word', accentColor: '#059669', symbol: '★' },
+      { word: 'Ọ̀kan · Èjì · Ẹ̀ta', spokenText: 'Oh-kan, eh-jee, eh-ta! One, two, three mangoes in Yoruba.', cueKind: 'number', accentColor: '#D97706', symbol: '123' },
     ],
-    videoTitle: 'Ẹ kú àárọ̀! Yorùbá Greetings Video',
+    bilingualCards: [
+      {
+        id: 'yo-card-greeting',
+        englishText: 'Good morning',
+        localText: 'Ẹ kú àárọ̀',
+        phoneticGuide: 'Eh koo ah-roh',
+        spokenPhrase: 'E ku aaro! Good morning in Yoruba.',
+        culturalNote: 'Use "Ẹ" to greet parents, grandparents, and teachers with respect.',
+        accentColor: '#0284C7',
+      },
+      {
+        id: 'yo-card-thanks',
+        englishText: 'Thank you very much',
+        localText: 'Ẹ ṣé púpọ̀',
+        phoneticGuide: 'Eh sheh poo-poh',
+        spokenPhrase: 'E se pupo! Thank you very much.',
+        culturalNote: 'Always said warmly when receiving food, help, or a gift.',
+        accentColor: '#059669',
+      },
+      {
+        id: 'yo-card-mango',
+        englishText: 'Three sweet mangoes',
+        localText: 'Mángò mẹ́ta',
+        phoneticGuide: 'Mahn-goh meh-tah',
+        spokenPhrase: 'Mango meta! Three sweet mangoes.',
+        accentColor: '#D97706',
+      },
+      {
+        id: 'yo-card-water',
+        englishText: 'Cool water',
+        localText: 'Omi tútù',
+        phoneticGuide: 'Oh-mee too-too',
+        spokenPhrase: 'Omi tutu! Cool water.',
+        accentColor: '#0EA5E9',
+      },
+      {
+        id: 'yo-card-goodbye',
+        englishText: 'Goodbye / See you later',
+        localText: 'O dàbọ̀',
+        phoneticGuide: 'Oh dah-boh',
+        spokenPhrase: 'O dabo! Goodbye in Yoruba.',
+        accentColor: '#7C3AED',
+      },
+      {
+        id: 'yo-card-count4',
+        englishText: '1 · 2 · 3 · 4',
+        localText: 'Ọ̀kan · Èjì · Ẹ̀ta · Ẹ̀rin',
+        phoneticGuide: 'Oh-kan, eh-jee, eh-tah, eh-rin',
+        spokenPhrase: 'Okan, eji, eta, erin! One, two, three, four.',
+        accentColor: '#DC2626',
+      },
+    ],
+    videoTitle: 'Ẹ kú àárọ̀! Yorùbá Picture Story Video',
     videoScenes: [
       {
         id: 'yo-1',
-        title: 'Morning Greeting · Ẹ kú àárọ̀',
-        caption: 'Say "Ẹ kú àárọ̀" with a warm smile to wish someone Good morning!',
-        narration: 'Look at our friends smiling in the morning light! In Yoruba, Good morning is E ku aaro.',
+        title: 'Sunrise Greeting · Ẹ kú àárọ̀',
+        caption: 'Say "Ẹ kú àárọ̀" to greet grandparents and parents warmly at sunrise.',
+        localSubtitle: 'Ẹ kú àárọ̀, Bàbá àti Màmá!',
+        narration: 'Look at the family courtyard at golden sunrise! In Yoruba, children greet elders warmly by saying E ku aaro, which means Good morning.',
         focusLabel: 'Ẹ kú àárọ̀ = Good morning',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '40% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '50% 52%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
       },
       {
         id: 'yo-2',
-        title: 'Gratitude · Ẹ ṣé',
-        caption: 'Say "Ẹ ṣé" when someone helps you or shares something nice.',
-        narration: 'To say Thank you in Yoruba, say E se! Polite words build friendship everywhere.',
+        title: 'Gratitude · Ẹ ṣé púpọ̀',
+        caption: 'Say "Ẹ ṣé" when someone shares fruit or lends a helping hand.',
+        localSubtitle: 'Ẹ ṣé púpọ̀!',
+        narration: 'When Mama or Grandma gives you a warm hug or sweet fruit, answer respectfully: E se! Thank you.',
         focusLabel: 'Ẹ ṣé = Thank you',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '58% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '32% 55%',
         motionPreset: 'pan-left',
         durationMs: 6500,
         pauseQuestion: {
@@ -853,43 +931,122 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
           explanation: 'Ẹ ṣé means Thank you respectfully in Yorùbá!',
         },
       },
+      {
+        id: 'yo-3',
+        title: 'Count Mangoes at the Market',
+        caption: 'Count mangoes inside Mama’s basket: Ọ̀kan, èjì, ẹ̀ta, ẹ̀rin!',
+        localSubtitle: 'Ọ̀kan · Èjì · Ẹ̀ta · Ẹ̀rin',
+        narration: 'Now let us visit Mama’s fruit stall! Point to the golden mangoes and count in Yoruba: Okan, eji, eta, erin!',
+        focusLabel: '1–4 in Yorùbá',
+        imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+        objectPosition: '34% 66%',
+        motionPreset: 'pan-right',
+        durationMs: 6500,
+      },
+      {
+        id: 'yo-4',
+        title: 'Speak Yorùbá with {teacherName}',
+        caption: 'Tap Start Lesson to greet and count in Yorùbá with {teacherName}!',
+        localSubtitle: 'Ká ṣeré pọ̀!',
+        narration: 'O dara pupo! Well done! Tap Start Lesson to practice greeting and counting with {teacherName}.',
+        focusLabel: 'Ready to Speak',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '68% 54%',
+        motionPreset: 'gentle-rise',
+        durationMs: 5500,
+      },
     ],
   },
 
   igbo: {
     key: 'igbo',
-    imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-    imageAlt: 'Friendly children greeting joyfully in Igbo',
-    headline: 'Ụtụtụ ọma! Cheerful Igbo Greetings',
+    imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+    imageAlt: 'Smiling Nigerian family courtyard greeting warmly at sunrise in Igbo heritage lesson',
+    headline: 'Ụtụtụ ọma! Igbo Courtyard & Market Stories',
     writeUp:
-      'Share warm hospitality in Igbo! Say "Ụtụtụ ọma" for good morning, "Daalụ" for thank you, and count "Otu, abụọ, atọ" (1, 2, 3).',
+      'Share warm hospitality in Igbo! Say "Ụtụtụ ọma" (Good morning), "Daalụ" (Thank you), and count fresh oranges and bananas at the market: "Otu, abụọ, atọ, anọ".',
     coachingLanguage: 'igbo',
+    localSceneTag: 'Igbo Heritage · Greetings & Market Counting',
     pictureCues: [
       { word: 'Ụtụtụ ọma', spokenText: 'Oo-too-too oh-ma! Good morning in Igbo.', cueKind: 'word', accentColor: '#0284C7', symbol: '☀' },
-      { word: 'Daalụ', spokenText: 'Dah-loo! Thank you in Igbo.', cueKind: 'word', accentColor: '#059669', symbol: '★' },
+      { word: 'Daalụ nnukwu', spokenText: 'Dah-loo n-noo-kwoo! Thank you very much in Igbo.', cueKind: 'word', accentColor: '#059669', symbol: '★' },
       { word: 'Otu · Abụọ · Atọ', spokenText: 'Oh-too, ah-bwo, ah-toh! One, two, three in Igbo.', cueKind: 'number', accentColor: '#D97706', symbol: '123' },
     ],
-    videoTitle: 'Ụtụtụ ọma! Igbo Greetings Video',
+    bilingualCards: [
+      {
+        id: 'ig-card-greeting',
+        englishText: 'Good morning',
+        localText: 'Ụtụtụ ọma',
+        phoneticGuide: 'Oo-too-too oh-ma',
+        spokenPhrase: 'Ututu oma! Good morning in Igbo.',
+        culturalNote: 'Warm morning greeting exchanged across family and neighbors.',
+        accentColor: '#0284C7',
+      },
+      {
+        id: 'ig-card-thanks',
+        englishText: 'Thank you',
+        localText: 'Daalụ',
+        phoneticGuide: 'Dah-loo',
+        spokenPhrase: 'Daalu! Thank you in Igbo.',
+        culturalNote: 'Used both to thank someone and to praise good effort.',
+        accentColor: '#059669',
+      },
+      {
+        id: 'ig-card-orange',
+        englishText: 'Sweet oranges',
+        localText: 'Ọrọma dị ụtọ',
+        phoneticGuide: 'Oh-roh-mah dee oo-toh',
+        spokenPhrase: 'Oroma di uto! Sweet oranges.',
+        accentColor: '#D97706',
+      },
+      {
+        id: 'ig-card-water',
+        englishText: 'Cool water',
+        localText: 'Mmiri dị jụụ',
+        phoneticGuide: 'M-mee-ree dee joo',
+        spokenPhrase: 'Mmiri di juu! Cool water.',
+        accentColor: '#0EA5E9',
+      },
+      {
+        id: 'ig-card-hello',
+        englishText: 'Hello / Welcome',
+        localText: 'Ndewo · Nnọọ',
+        phoneticGuide: 'N-deh-woh / N-noh',
+        spokenPhrase: 'Ndewo! Nnoo! Hello and welcome.',
+        accentColor: '#7C3AED',
+      },
+      {
+        id: 'ig-card-count4',
+        englishText: '1 · 2 · 3 · 4',
+        localText: 'Otu · Abụọ · Atọ · Anọ',
+        phoneticGuide: 'Oh-too, ah-bwo, ah-toh, ah-noh',
+        spokenPhrase: 'Otu, abuo, ato, ano! One, two, three, four.',
+        accentColor: '#DC2626',
+      },
+    ],
+    videoTitle: 'Ụtụtụ ọma! Igbo Picture Story Video',
     videoScenes: [
       {
         id: 'ig-1',
-        title: 'Morning Greeting · Ụtụtụ ọma',
-        caption: 'Wave warmly and greet someone with "Ụtụtụ ọma!"',
-        narration: 'In Igbo, Good morning is Ututu oma! Say it with a warm morning smile.',
+        title: 'Sunrise Greeting · Ụtụtụ ọma',
+        caption: 'Wave warmly in the morning courtyard and greet everyone with "Ụtụtụ ọma!"',
+        localSubtitle: 'Ụtụtụ ọma, Nne na Nna!',
+        narration: 'Look at our cheerful family courtyard! In Igbo, Good morning is Ututu oma. Say it with a bright smile!',
         focusLabel: 'Ụtụtụ ọma = Good morning',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '40% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '42% 54%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
       },
       {
         id: 'ig-2',
         title: 'Gratitude · Daalụ',
-        caption: 'Say "Daalụ" when someone gives a gift or lends a hand.',
-        narration: 'To say Thank you in Igbo, say Daalu!',
+        caption: 'Say "Daalụ!" when someone shares fruit or lends a helping hand.',
+        localSubtitle: 'Daalụ nnukwu!',
+        narration: 'When someone helps you or shares sweet oranges, say Daalu! Daalu means Thank you in Igbo.',
         focusLabel: 'Daalụ = Thank you',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '60% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '66% 54%',
         motionPreset: 'pan-left',
         durationMs: 6500,
         pauseQuestion: {
@@ -899,32 +1056,109 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
           explanation: 'Daalụ means Thank you in Igbo!',
         },
       },
+      {
+        id: 'ig-3',
+        title: 'Count Oranges at the Stall',
+        caption: 'Count bright oranges in the woven basket: Otu, abụọ, atọ, anọ!',
+        localSubtitle: 'Otu · Abụọ · Atọ · Anọ',
+        narration: 'At Mama’s market table, count the bright oranges in Igbo: Otu, abuo, ato, ano!',
+        focusLabel: '1–4 in Igbo',
+        imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+        objectPosition: '54% 66%',
+        motionPreset: 'pan-right',
+        durationMs: 6500,
+      },
+      {
+        id: 'ig-4',
+        title: 'Speak Igbo with {teacherName}',
+        caption: 'Tap Start Lesson to greet and count in Igbo with {teacherName}!',
+        localSubtitle: 'Ka anyị mụọ Igbo!',
+        narration: 'O di mma! Very good! Tap Start Lesson to practice Igbo stories with {teacherName}.',
+        focusLabel: 'Ready to Speak',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '50% 50%',
+        motionPreset: 'gentle-rise',
+        durationMs: 5500,
+      },
     ],
   },
 
   hausa: {
     key: 'hausa',
-    imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-    imageAlt: 'Welcoming students smiling together in Hausa language class',
-    headline: 'Ina kwana! Warm Hausa Greetings',
+    imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+    imageAlt: 'Warm family courtyard greeting in Hausa language lesson',
+    headline: 'Ina kwana! Hausa Courtyard & Garden Stories',
     writeUp:
-      'Greet neighbors kindly in Hausa! Ask "Ina kwana?" (How did you sleep / Good morning), reply "Lafiya lau" (Very well), and say "Na gode" for thank you.',
+      'Greet neighbors kindly in Hausa! Ask "Ina kwana?" (Good morning), reply "Lafiya lau" (Very well), say "Na gode" (Thank you), and count "Ɗaya, biyu, uku, huɗu".',
     coachingLanguage: 'hausa',
+    localSceneTag: 'Hausa Heritage · Greetings & Garden Story',
     pictureCues: [
       { word: 'Ina kwana', spokenText: 'Ee-nah kwah-nah! Good morning in Hausa.', cueKind: 'word', accentColor: '#0284C7', symbol: '☀' },
       { word: 'Na gode', spokenText: 'Nah go-deh! Thank you in Hausa.', cueKind: 'word', accentColor: '#059669', symbol: '★' },
       { word: 'Ɗaya · Biyu · Uku', spokenText: 'Dah-yah, bee-yoo, oo-koo! One, two, three in Hausa.', cueKind: 'number', accentColor: '#D97706', symbol: '123' },
     ],
-    videoTitle: 'Ina kwana! Hausa Greetings Video',
+    bilingualCards: [
+      {
+        id: 'ha-card-greeting',
+        englishText: 'Good morning',
+        localText: 'Ina kwana?',
+        phoneticGuide: 'Ee-nah kwah-nah',
+        spokenPhrase: 'Ina kwana? Good morning in Hausa.',
+        culturalNote: 'Literally asks how you passed the night; reply "Lafiya lau".',
+        accentColor: '#0284C7',
+      },
+      {
+        id: 'ha-card-fine',
+        englishText: 'Very well, thank you',
+        localText: 'Lafiya lau · Na gode',
+        phoneticGuide: 'Lah-fee-yah lah-oo · Nah go-deh',
+        spokenPhrase: 'Lafiya lau! Na gode!',
+        accentColor: '#059669',
+      },
+      {
+        id: 'ha-card-rain',
+        englishText: 'Rainwater & Sunshine',
+        localText: 'Ruwan sama da rana',
+        phoneticGuide: 'Roo-wahn sah-mah dah rah-nah',
+        spokenPhrase: 'Ruwan sama da rana! Rainwater and sunshine.',
+        accentColor: '#0EA5E9',
+      },
+      {
+        id: 'ha-card-mango',
+        englishText: 'Sweet mangoes',
+        localText: 'Mangwaro mai zaƙi',
+        phoneticGuide: 'Mahn-gwah-roh may zah-kee',
+        spokenPhrase: 'Mangwaro mai zaki! Sweet mangoes.',
+        accentColor: '#D97706',
+      },
+      {
+        id: 'ha-card-welcome',
+        englishText: 'Welcome',
+        localText: 'Sannu da zuwa',
+        phoneticGuide: 'Sahn-noo dah zoo-wah',
+        spokenPhrase: 'Sannu da zuwa! Welcome.',
+        accentColor: '#7C3AED',
+      },
+      {
+        id: 'ha-card-count4',
+        englishText: '1 · 2 · 3 · 4',
+        localText: 'Ɗaya · Biyu · Uku · Huɗu',
+        phoneticGuide: 'Dah-yah, bee-yoo, oo-koo, hoo-doo',
+        spokenPhrase: 'Daya, biyu, uku, hudu! One, two, three, four.',
+        accentColor: '#DC2626',
+      },
+    ],
+    videoTitle: 'Ina kwana! Hausa Picture Story Video',
     videoScenes: [
       {
         id: 'ha-1',
-        title: 'Ask Ina kwana?',
-        caption: 'Greet warmly in the morning with "Ina kwana?" and reply "Lafiya lau".',
-        narration: 'In Hausa, ask Ina kwana for Good morning, and answer Lafiya lau for Very well!',
+        title: 'Ask Ina kwana? · Good Morning',
+        caption: 'Greet warmly in the morning courtyard with "Ina kwana?" and reply "Lafiya lau".',
+        localSubtitle: 'Ina kwana? — Lafiya lau!',
+        narration: 'In Hausa, we greet warmly in the morning by asking Ina kwana? And answer happily: Lafiya lau, which means Very well!',
         focusLabel: 'Ina kwana = Good morning',
-        imageUrl: LESSON_IMAGE_ASSETS.greetingsWorld,
-        objectPosition: '42% 55%',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '50% 54%',
         motionPreset: 'zoom-in',
         durationMs: 6500,
         pauseQuestion: {
@@ -933,6 +1167,42 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
           expectedChoice: 'Lafiya lau',
           explanation: 'Lafiya lau means I am very well!',
         },
+      },
+      {
+        id: 'ha-2',
+        title: 'Rain & Sun in Musa’s Garden',
+        caption: 'Ruwan sama (rain) and rana (sunshine) help young mango trees grow strong.',
+        localSubtitle: 'Ruwan sama da rana',
+        narration: 'Look at Musa’s tropical garden! Rainwater, ruwan sama, and warm sunshine, rana, help our mango tree grow tall.',
+        focusLabel: 'Ruwa & Rana',
+        imageUrl: LESSON_IMAGE_ASSETS.ngNatureRain,
+        objectPosition: '52% 48%',
+        motionPreset: 'pan-right',
+        durationMs: 6500,
+      },
+      {
+        id: 'ha-3',
+        title: 'Count Fruits & Say Na gode',
+        caption: 'Count bananas and mangoes: Ɗaya, biyu, uku, huɗu — and say "Na gode!"',
+        localSubtitle: 'Ɗaya · Biyu · Uku · Huɗu',
+        narration: 'At the market stall, count the bananas and mangoes in Hausa: Daya, biyu, uku, hudu! And always say Na gode for Thank you.',
+        focusLabel: '1–4 & Na gode',
+        imageUrl: LESSON_IMAGE_ASSETS.ngMarketCounting,
+        objectPosition: '66% 68%',
+        motionPreset: 'pan-left',
+        durationMs: 6500,
+      },
+      {
+        id: 'ha-4',
+        title: 'Speak Hausa with {teacherName}',
+        caption: 'Tap Start Lesson to practice Hausa greetings and counting with {teacherName}!',
+        localSubtitle: 'Madalla! Ready to speak',
+        narration: 'Madalla! Well done! Tap Start Lesson to practice Hausa with {teacherName}.',
+        focusLabel: 'Ready to Speak',
+        imageUrl: LESSON_IMAGE_ASSETS.ngHomeGreetings,
+        objectPosition: '50% 50%',
+        motionPreset: 'gentle-rise',
+        durationMs: 5500,
       },
     ],
   },
@@ -1054,60 +1324,68 @@ const MEDIA_LIBRARY: Record<string, LessonMediaBundle> = {
   },
 };
 
+function applyTeacherNameToBundle(
+  bundle: LessonMediaBundle,
+  teacherName: string
+): LessonMediaBundle {
+  const safeName = teacherName.trim() || 'your teacher';
+  const replaceTag = (text: string) => text.replaceAll('{teacherName}', safeName);
+  return {
+    ...bundle,
+    headline: replaceTag(bundle.headline),
+    writeUp: replaceTag(bundle.writeUp),
+    videoTitle: bundle.videoTitle ? replaceTag(bundle.videoTitle) : undefined,
+    videoScenes: bundle.videoScenes?.map((scene) => ({
+      ...scene,
+      title: replaceTag(scene.title),
+      caption: replaceTag(scene.caption),
+      narration: replaceTag(scene.narration),
+    })),
+  };
+}
+
 export function resolveLessonMedia(
   subject: string,
   topic: string,
-  coachingLanguage: CoachingLanguage = 'english'
+  coachingLanguage: CoachingLanguage = 'english',
+  teacherName = 'Aunty Ada'
 ): LessonMediaBundle {
   const s = subject.toLowerCase();
   const t = topic.toLowerCase();
 
+  let chosen: LessonMediaBundle = MEDIA_LIBRARY.colors;
+
   if (coachingLanguage === 'french' || s.includes('french')) {
-    return MEDIA_LIBRARY.french;
-  }
-  if (coachingLanguage === 'spanish' || s.includes('spanish')) {
-    return MEDIA_LIBRARY.spanish;
-  }
-  if (coachingLanguage === 'yoruba' || s.includes('yoruba') || s.includes('yorùbá')) {
-    return MEDIA_LIBRARY.yoruba;
-  }
-  if (coachingLanguage === 'igbo' || s.includes('igbo')) {
-    return MEDIA_LIBRARY.igbo;
-  }
-  if (coachingLanguage === 'hausa' || s.includes('hausa')) {
-    return MEDIA_LIBRARY.hausa;
-  }
-  if (coachingLanguage === 'swahili' || s.includes('swahili')) {
-    return MEDIA_LIBRARY.swahili;
-  }
-  if (coachingLanguage === 'mandarin' || s.includes('mandarin')) {
-    return MEDIA_LIBRARY.mandarin;
-  }
-  if (coachingLanguage === 'arabic' || s.includes('arabic')) {
-    return MEDIA_LIBRARY.arabic;
-  }
-  if (t.includes('circuit') || t.includes('electricity') || t.includes('energy') || s.includes('electricity')) {
-    return MEDIA_LIBRARY.circuits;
-  }
-  if (t.includes('matter') || t.includes('particle') || t.includes('heat') || t.includes('solid')) {
-    return MEDIA_LIBRARY.particles;
-  }
-  if (t.includes('kinematics') || t.includes('velocity') || t.includes('motion')) {
-    return MEDIA_LIBRARY.kinematics;
-  }
-  if (t.includes('quadratic') || t.includes('parabola')) {
-    return MEDIA_LIBRARY.quadratics;
-  }
-  if (t.includes('equation') || t.includes('algebra') || s.includes('algebra')) {
-    return MEDIA_LIBRARY.algebra;
-  }
-  if (t.includes('fraction') || t.includes('ratio')) {
-    return MEDIA_LIBRARY.fractions;
-  }
-  if (t.includes('color') || t.includes('shape') || s.includes('color') || s.includes('shape')) {
-    return MEDIA_LIBRARY.colors;
-  }
-  if (
+    chosen = MEDIA_LIBRARY.french;
+  } else if (coachingLanguage === 'spanish' || s.includes('spanish')) {
+    chosen = MEDIA_LIBRARY.spanish;
+  } else if (coachingLanguage === 'yoruba' || s.includes('yoruba') || s.includes('yorùbá')) {
+    chosen = MEDIA_LIBRARY.yoruba;
+  } else if (coachingLanguage === 'igbo' || s.includes('igbo')) {
+    chosen = MEDIA_LIBRARY.igbo;
+  } else if (coachingLanguage === 'hausa' || s.includes('hausa')) {
+    chosen = MEDIA_LIBRARY.hausa;
+  } else if (coachingLanguage === 'swahili' || s.includes('swahili')) {
+    chosen = MEDIA_LIBRARY.swahili;
+  } else if (coachingLanguage === 'mandarin' || s.includes('mandarin')) {
+    chosen = MEDIA_LIBRARY.mandarin;
+  } else if (coachingLanguage === 'arabic' || s.includes('arabic')) {
+    chosen = MEDIA_LIBRARY.arabic;
+  } else if (t.includes('circuit') || t.includes('electricity') || t.includes('energy') || s.includes('electricity')) {
+    chosen = MEDIA_LIBRARY.circuits;
+  } else if (t.includes('matter') || t.includes('particle') || t.includes('heat') || t.includes('solid')) {
+    chosen = MEDIA_LIBRARY.particles;
+  } else if (t.includes('kinematics') || t.includes('velocity') || t.includes('motion')) {
+    chosen = MEDIA_LIBRARY.kinematics;
+  } else if (t.includes('quadratic') || t.includes('parabola')) {
+    chosen = MEDIA_LIBRARY.quadratics;
+  } else if (t.includes('equation') || t.includes('algebra') || s.includes('algebra')) {
+    chosen = MEDIA_LIBRARY.algebra;
+  } else if (t.includes('fraction') || t.includes('ratio')) {
+    chosen = MEDIA_LIBRARY.fractions;
+  } else if (t.includes('color') || t.includes('shape') || s.includes('color') || s.includes('shape')) {
+    chosen = MEDIA_LIBRARY.colors;
+  } else if (
     t.includes('animal') ||
     t.includes('lion') ||
     t.includes('cow') ||
@@ -1115,9 +1393,8 @@ export function resolveLessonMedia(
     t.includes('habitat') ||
     s.includes('animal')
   ) {
-    return MEDIA_LIBRARY.animals;
-  }
-  if (
+    chosen = MEDIA_LIBRARY.animals;
+  } else if (
     t.includes('count') ||
     t.includes('add') ||
     t.includes('sum') ||
@@ -1128,9 +1405,8 @@ export function resolveLessonMedia(
     s.includes('math') ||
     s.includes('counting')
   ) {
-    return MEDIA_LIBRARY.counting;
-  }
-  if (
+    chosen = MEDIA_LIBRARY.counting;
+  } else if (
     t.includes('plant') ||
     t.includes('water') ||
     t.includes('weather') ||
@@ -1141,9 +1417,8 @@ export function resolveLessonMedia(
     s.includes('living') ||
     s.includes('physics')
   ) {
-    return MEDIA_LIBRARY.nature;
-  }
-  if (
+    chosen = MEDIA_LIBRARY.nature;
+  } else if (
     t.includes('vowel') ||
     t.includes('phonics') ||
     t.includes('blend') ||
@@ -1152,9 +1427,8 @@ export function resolveLessonMedia(
     t.includes('word') ||
     s.includes('phonics')
   ) {
-    return MEDIA_LIBRARY.phonics;
-  }
-  if (
+    chosen = MEDIA_LIBRARY.phonics;
+  } else if (
     t.includes('sentence') ||
     t.includes('story') ||
     t.includes('stories') ||
@@ -1167,10 +1441,10 @@ export function resolveLessonMedia(
     s.includes('english') ||
     s.includes('rhetoric')
   ) {
-    return MEDIA_LIBRARY.sentences;
+    chosen = MEDIA_LIBRARY.sentences;
   }
 
-  return MEDIA_LIBRARY.colors;
+  return applyTeacherNameToBundle(chosen, teacherName);
 }
 
 export function topicHasVideoLesson(

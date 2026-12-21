@@ -189,5 +189,3 @@ test('Nigerian teacher personas and voice intonations validate and build voice/p
   assert.ok(sysPrompt.includes('Malam Musa'));
   assert.ok(sysPrompt.includes('Nigerian English'));
 });
-
-

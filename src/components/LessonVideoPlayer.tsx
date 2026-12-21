@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Film,
   Layers,
   Loader2,
@@ -15,9 +16,12 @@ import {
 } from 'lucide-react';
 import { getEffectiveTeacherSettings } from '../data/coachPersonas';
 import { SceneMotionPreset, VideoLessonScene } from '../data/lessonMedia';
+import {
+  countCachedAudioItems,
+  getOrFetchTeacherAudio,
+  precacheTeacherAudioBatch,
+} from '../lib/audioCache';
 import { pickBrowserVoiceForTeacher, WavAudioPlayer } from '../lib/audioEngine';
-import { getAuthIdToken } from '../lib/firebase';
-import { loadCachedSceneAudio, saveCachedSceneAudio } from '../lib/offlinePacks';
 import {
   CoachingLanguage,
   CoachPersonaId,
@@ -33,6 +37,7 @@ interface LessonVideoPlayerProps {
   scenes: VideoLessonScene[];
   coachingLanguage: CoachingLanguage;
   readingSpeed: ReadingSpeed;
+  childId?: string;
   childName: string;
   sessionStarted: boolean;
   subject?: string;
@@ -62,6 +67,7 @@ export function LessonVideoPlayer({
   scenes,
   coachingLanguage,
   readingSpeed,
+  childId,
   childName,
   sessionStarted,
   subject,
@@ -89,20 +95,35 @@ export function LessonVideoPlayer({
     message: string;
   } | null>(null);
 
-  // On-demand + IndexedDB-cached Coach Sunny natural voice playback
+  // Natural Teacher Audio Pre-Cache State
   const [loadingNaturalVoice, setLoadingNaturalVoice] = useState(false);
+  const [precachingAll, setPrecachingAll] = useState(false);
+  const [cachedCount, setCachedCount] = useState(0);
+  const [precacheNote, setPrecacheNote] = useState<string | null>(null);
 
   const isPlayingRef = useRef(false);
   const isMutedRef = useRef(false);
   const speechFinishedRef = useRef(true);
   const wavPlayerRef = useRef<WavAudioPlayer | null>(null);
-  const naturalAudioCacheRef = useRef<Map<string, string>>(new Map());
+  const precacheAbortRef = useRef<AbortController | null>(null);
   const sceneKey = scenes.map((s) => s.id).join('|');
 
   isPlayingRef.current = isPlaying;
   isMutedRef.current = isMuted;
 
   const currentScene = scenes[sceneIndex] ?? scenes[0];
+
+  const cacheableItems = useMemo(
+    () =>
+      scenes.flatMap((sc) => {
+        const list = [{ id: sc.id, text: sc.narration }];
+        if (sc.pauseQuestion?.prompt) {
+          list.push({ id: `${sc.id}:pause`, text: sc.pauseQuestion.prompt });
+        }
+        return list;
+      }),
+    [scenes]
+  );
 
   const totalDurationMs = useMemo(
     () => scenes.reduce((sum, sc) => sum + sc.durationMs, 0),
@@ -120,9 +141,34 @@ export function LessonVideoPlayer({
   useEffect(() => {
     wavPlayerRef.current = new WavAudioPlayer();
     return () => {
+      precacheAbortRef.current?.abort();
       wavPlayerRef.current?.stop();
     };
   }, []);
+
+  // Measure cached scene audio count whenever scene list or teacher voice changes
+  useEffect(() => {
+    let cancelled = false;
+    setPrecacheNote(null);
+    void countCachedAudioItems({
+      items: cacheableItems,
+      readingSpeed,
+      coachPersona: activeTeacher.id,
+      voiceIntonation: activeIntonation.id,
+      coachingLanguage,
+    }).then((count) => {
+      if (!cancelled) setCachedCount(count);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    cacheableItems,
+    readingSpeed,
+    activeTeacher.id,
+    activeIntonation.id,
+    coachingLanguage,
+  ]);
 
   function stopSpeech() {
     wavPlayerRef.current?.stop();
@@ -186,81 +232,83 @@ export function LessonVideoPlayer({
     }
   }
 
-  async function narrateSceneWithCache(scene: VideoLessonScene) {
+  async function narrateItemWithCache(itemId: string, fallbackText: string) {
     if (isMutedRef.current) {
       speechFinishedRef.current = true;
       return;
     }
-    const cacheKey = `${scene.id}:${readingSpeed}:${activeTeacher.id}:${activeIntonation.id}`;
-    const memCached = naturalAudioCacheRef.current.get(cacheKey);
-    if (memCached && wavPlayerRef.current) {
+
+    const res = await getOrFetchTeacherAudio({
+      itemId,
+      text: fallbackText,
+      readingSpeed,
+      coachPersona: activeTeacher.id,
+      voiceIntonation: activeIntonation.id,
+      coachingLanguage,
+      childId,
+    });
+
+    if (res.audioBase64 && wavPlayerRef.current) {
+      if (!res.fromCache) {
+        setCachedCount((c) => Math.min(cacheableItems.length, c + 1));
+      }
       speechFinishedRef.current = false;
-      await wavPlayerRef.current.playBase64Wav(memCached);
+      await wavPlayerRef.current.playBase64Wav(res.audioBase64);
       speechFinishedRef.current = true;
       return;
     }
 
-    const diskCached = await loadCachedSceneAudio(cacheKey);
-    if (diskCached && wavPlayerRef.current) {
-      naturalAudioCacheRef.current.set(cacheKey, diskCached);
-      speechFinishedRef.current = false;
-      await wavPlayerRef.current.playBase64Wav(diskCached);
-      speechFinishedRef.current = true;
-      return;
-    }
-
-    speakTextBrowser(scene.narration);
+    speakTextBrowser(fallbackText);
   }
 
   async function handlePlayNaturalSceneVoice() {
     if (!currentScene || loadingNaturalVoice) return;
     stopSpeech();
-    const cacheKey = `${currentScene.id}:${readingSpeed}:${activeTeacher.id}:${activeIntonation.id}`;
-    const memCached = naturalAudioCacheRef.current.get(cacheKey);
-    if (memCached && wavPlayerRef.current) {
-      await wavPlayerRef.current.playBase64Wav(memCached);
-      return;
-    }
-    const diskCached = await loadCachedSceneAudio(cacheKey);
-    if (diskCached && wavPlayerRef.current) {
-      naturalAudioCacheRef.current.set(cacheKey, diskCached);
-      await wavPlayerRef.current.playBase64Wav(diskCached);
-      return;
-    }
-
     setLoadingNaturalVoice(true);
     try {
-      const idToken = await getAuthIdToken();
-      const res = await fetch('/api/tutor/speak', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          text: currentScene.narration,
-          readingSpeed,
-          coachPersona: activeTeacher.id,
-          voiceIntonation: activeIntonation.id,
-          coachingLanguage,
-        }),
-      });
-      if (!res.ok) {
-        speakTextBrowser(currentScene.narration);
-        return;
-      }
-      const data = (await res.json()) as { audioBase64?: string };
-      if (data.audioBase64 && wavPlayerRef.current) {
-        naturalAudioCacheRef.current.set(cacheKey, data.audioBase64);
-        await saveCachedSceneAudio(cacheKey, data.audioBase64);
-        await wavPlayerRef.current.playBase64Wav(data.audioBase64);
-      } else {
-        speakTextBrowser(currentScene.narration);
-      }
-    } catch {
-      speakTextBrowser(currentScene.narration);
+      await narrateItemWithCache(currentScene.id, currentScene.narration);
     } finally {
       setLoadingNaturalVoice(false);
+    }
+  }
+
+  async function handlePrecacheVideoAudio() {
+    if (precachingAll) {
+      precacheAbortRef.current?.abort();
+      setPrecachingAll(false);
+      return;
+    }
+    const controller = new AbortController();
+    precacheAbortRef.current = controller;
+    setPrecachingAll(true);
+    setPrecacheNote(null);
+
+    try {
+      const result = await precacheTeacherAudioBatch({
+        items: cacheableItems,
+        readingSpeed,
+        coachPersona: activeTeacher.id,
+        voiceIntonation: activeIntonation.id,
+        coachingLanguage,
+        childId,
+        signal: controller.signal,
+        onProgress: (prog) => {
+          setCachedCount(prog.alreadyCached + prog.newlyCached);
+        },
+      });
+      const totalCached = result.alreadyCached + result.newlyCached;
+      setCachedCount(totalCached);
+      if (result.skippedDueToLimit) {
+        setPrecacheNote(
+          `Cached ${totalCached}/${result.total} clips. Cloud voice paused briefly to protect quota — tap again in a few seconds for the rest.`
+        );
+      } else {
+        setPrecacheNote(
+          `${totalCached}/${result.total} natural voice clips in ${activeTeacher.displayName} (${activeIntonation.shortLabel}) are ready for instant offline playback.`
+        );
+      }
+    } finally {
+      setPrecachingAll(false);
     }
   }
 
@@ -284,7 +332,7 @@ export function LessonVideoPlayer({
   useEffect(() => {
     setImgFailed(false);
     if (isPlaying && currentScene && activePauseSceneId !== currentScene.id) {
-      void narrateSceneWithCache(currentScene);
+      void narrateItemWithCache(currentScene.id, currentScene.narration);
     } else if (!isPlaying && activePauseSceneId !== currentScene?.id) {
       stopSpeech();
     }
@@ -309,7 +357,10 @@ export function LessonVideoPlayer({
           setIsPlaying(false);
           setActivePauseSceneId(currentScene.id);
           setPauseFeedback(null);
-          speakTextBrowser(currentScene.pauseQuestion.prompt);
+          void narrateItemWithCache(
+            `${currentScene.id}:pause`,
+            currentScene.pauseQuestion.prompt
+          );
           return next;
         }
 
@@ -402,7 +453,7 @@ export function LessonVideoPlayer({
     if (nextMuted) {
       stopSpeech();
     } else if (isPlayingRef.current && currentScene) {
-      void narrateSceneWithCache(currentScene);
+      void narrateItemWithCache(currentScene.id, currentScene.narration);
     }
   }
 
@@ -490,10 +541,15 @@ export function LessonVideoPlayer({
                 </span>
                 <button
                   type="button"
-                  onClick={() => speakTextBrowser(currentScene.pauseQuestion!.prompt)}
+                  onClick={() =>
+                    void narrateItemWithCache(
+                      `${currentScene.id}:pause`,
+                      currentScene.pauseQuestion!.prompt
+                    )
+                  }
                   className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Hear Question</span>
                 </button>
               </div>
@@ -521,7 +577,7 @@ export function LessonVideoPlayer({
                   }`}
                 >
                   {pauseFeedback.correct && (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
                   )}
                   <span>{pauseFeedback.message}</span>
                 </div>
@@ -557,7 +613,7 @@ export function LessonVideoPlayer({
           </div>
         )}
 
-        {/* Measured Bottom Contrast Scrim + Large Read-Along Write-Up */}
+        {/* Measured Bottom Contrast Scrim + Large Read-Along Write-Up + Local Subtitle */}
         {!pauseOverlayActive && (
           <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent text-white space-y-1.5">
             <div className="text-xs font-semibold text-sky-300 tracking-wide">
@@ -566,14 +622,22 @@ export function LessonVideoPlayer({
             <p className="font-display text-lg sm:text-xl font-bold leading-snug text-white max-w-2xl text-balance">
               {currentScene.caption}
             </p>
+            {currentScene.localSubtitle && (
+              <p className="text-xs sm:text-sm font-semibold text-emerald-300">
+                {currentScene.localSubtitle}
+              </p>
+            )}
           </div>
         )}
       </div>
 
-      {/* Video Transport & Clickable Scene Timeline */}
+      {/* Video Transport & Clickable Scene Timeline + Pre-Cache Teacher Audio Bar */}
       <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
         {/* Scene Progress Segments */}
-        <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${scenes.length}, minmax(0, 1fr))` }}>
+        <div
+          className="grid gap-1.5"
+          style={{ gridTemplateColumns: `repeat(${scenes.length}, minmax(0, 1fr))` }}
+        >
           {scenes.map((sc, idx) => {
             const fillPct =
               idx < sceneIndex ? 100 : idx === sceneIndex ? sceneProgressPct : 0;
@@ -607,7 +671,7 @@ export function LessonVideoPlayer({
           })}
         </div>
 
-        {/* Play / Pause / Skip / Hands-On Lab / Ready Action Row */}
+        {/* Play / Pause / Skip / Pre-Cache Audio / Hands-On Lab Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -654,6 +718,27 @@ export function LessonVideoPlayer({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handlePrecacheVideoAudio()}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                cachedCount >= cacheableItems.length && cacheableItems.length > 0
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-sky-50'
+              }`}
+            >
+              {precachingAll ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-700" aria-hidden="true" />
+              ) : (
+                <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              )}
+              <span className="font-mono-num">
+                {precachingAll
+                  ? `Caching ${cachedCount}/${cacheableItems.length}...`
+                  : `Cache ${activeTeacher.displayName} Audio (${cachedCount}/${cacheableItems.length})`}
+              </span>
+            </button>
+
             {subject && topic && (
               <button
                 type="button"
@@ -685,6 +770,12 @@ export function LessonVideoPlayer({
             )}
           </div>
         </div>
+
+        {precacheNote && (
+          <p className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
+            {precacheNote}
+          </p>
+        )}
 
         {showHandsOnLab && subject && topic && (
           <div className="pt-1">

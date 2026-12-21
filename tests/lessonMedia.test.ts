@@ -52,3 +52,29 @@ test('Every starter curriculum topic resolves to a bold image with write-up and 
   assert.equal(resolveLessonMedia('Algebra', 'Linear Equations 3x - 4 = 11').diagramKind, 'balance');
   assert.equal(resolveLessonMedia('Mathematics', 'Fractions & Equivalent Bars').diagramKind, 'fractions');
 });
+
+test('Yoruba, Igbo, and Hausa media include bilingual flashcards, local scenes, and dynamic teacher names', () => {
+  for (const lang of ['yoruba', 'igbo', 'hausa'] as const) {
+    const media = resolveLessonMedia('Language', 'Greetings', lang, 'Malam Musa');
+    assert.ok(media.bilingualCards && media.bilingualCards.length >= 4, `Expected bilingualCards for ${lang}`);
+    assert.ok(media.videoScenes && media.videoScenes.length >= 3, `Expected rich scenes for ${lang}`);
+    const lastScene = media.videoScenes[media.videoScenes.length - 1];
+    assert.ok(lastScene.narration.includes('Malam Musa'), `Expected dynamic teacher interpolation in ${lang}`);
+    assert.equal(lastScene.narration.includes('Coach Sunny'), false);
+  }
+});
+
+test('Read-Along catalog covers pre-reader and Yoruba/Igbo/Hausa bilingual stories with glossaries', async () => {
+  const { READ_ALONG_PASSAGES } = await import('../src/data/readAlongPassages');
+  assert.ok(READ_ALONG_PASSAGES.some((p) => p.category === 'pre_reader' && p.sceneImageUrl));
+  for (const lang of ['yoruba', 'igbo', 'hausa'] as const) {
+    const matches = READ_ALONG_PASSAGES.filter((p) => p.language === lang);
+    assert.ok(matches.length >= 2, `Expected >=2 bilingual Read-Along stories for ${lang}`);
+    for (const story of matches) {
+      assert.ok(story.bilingualTranslation && story.bilingualTranslation.length > 10);
+      assert.ok(story.glossary && story.glossary.length >= 2);
+      assert.ok(story.sceneImageUrl && story.sceneImageUrl.startsWith('/src/assets/images/'));
+    }
+  }
+});
+

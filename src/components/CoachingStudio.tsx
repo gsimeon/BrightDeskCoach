@@ -45,6 +45,11 @@ import {
   resolveStudioDeskMode,
 } from '../data/curriculumCatalog';
 import {
+  buildMediaBundleAudioItems,
+  getOrFetchTeacherAudio,
+  precacheTeacherAudioBatch,
+} from '../lib/audioCache';
+import {
   blobToBase64,
   float32ToBase64Pcm16,
   PcmStreamPlayer,
@@ -79,6 +84,7 @@ import {
 import { ChildAvatar } from './ChildAvatar';
 import { InteractiveStageWidget } from './InteractiveStageWidgets';
 import { LessonVideoPlayer } from './LessonVideoPlayer';
+import { MasteryQuizPanel } from './MasteryQuizPanel';
 import { MathText } from './MathText';
 import { ReadAlongCoach } from './ReadAlongCoach';
 import { SnapAndCoachModal } from './SnapAndCoachModal';
@@ -196,6 +202,9 @@ export function CoachingStudio({
   const [showEssayRubric, setShowEssayRubric] = useState(false);
   const [showSnapModal, setShowSnapModal] = useState(false);
   const [showReadAlongModal, setShowReadAlongModal] = useState(false);
+  const [showMasteryQuizPanel, setShowMasteryQuizPanel] = useState(false);
+  const [precachingPictureAudio, setPrecachingPictureAudio] = useState(false);
+  const [pictureCacheStatus, setPictureCacheStatus] = useState<string | null>(null);
   const [offlinePackStatusMsg, setOfflinePackStatusMsg] = useState<string | null>(null);
   const [downloadingTravelPack, setDownloadingTravelPack] = useState(false);
   const [showTeacherPicker, setShowTeacherPicker] = useState(false);
@@ -377,6 +386,8 @@ export function CoachingStudio({
     setExamScratchpad('');
     setShowExamHints(false);
     setShowEssayRubric(false);
+    setShowMasteryQuizPanel(false);
+    setPictureCacheStatus(null);
     setOfflinePackStatusMsg(null);
     const nextTeacher = getEffectiveTeacherSettings(
       { coachPersona: familyCoachPersona, voiceIntonation: familyVoiceIntonation },
@@ -1344,6 +1355,8 @@ export function CoachingStudio({
     setMasteryTotal(0);
     setCuratedQuestionIdx(0);
     setTimerSecondsLeft(null);
+    setShowMasteryQuizPanel(false);
+    setPictureCacheStatus(null);
     setSessionStarted(false);
     setSavedSummary(null);
   }
@@ -1528,7 +1541,12 @@ export function CoachingStudio({
     bandCatalogUnits.filter((u) => u.subject === selectedSubject).map((u) => u.topic);
   const resolvedTopics =
     currentSubjectTopics.length > 0 ? currentSubjectTopics : suggestions[0].topics;
-  const lessonMedia = resolveLessonMedia(selectedSubject, selectedTopic, coachingLanguage);
+  const lessonMedia = resolveLessonMedia(
+    selectedSubject,
+    selectedTopic,
+    coachingLanguage,
+    activeTeacher.displayName
+  );
   const hasVideoLesson = Boolean(lessonMedia.videoScenes && lessonMedia.videoScenes.length > 0);
 
   function speakQuickPrompt(spokenText: string) {
@@ -1537,6 +1555,50 @@ export function CoachingStudio({
       !speakWithBrowserFallback(spokenText, coachingLanguageRef.current, child.readingSpeed)
     ) {
       void speakTextWithCoachVoice(spokenText);
+    }
+  }
+
+  async function speakMediaCueWithCache(itemId: string, spokenText: string) {
+    if (!spokenText.trim()) return;
+    wavPlayerRef.current?.stop();
+    const cached = await getOrFetchTeacherAudio({
+      itemId,
+      text: spokenText,
+      readingSpeed: child.readingSpeed,
+      coachPersona: activeTeacher.id,
+      voiceIntonation: activeIntonation.id,
+      coachingLanguage,
+      childId: child.id,
+    });
+    if (cached.audioBase64 && wavPlayerRef.current) {
+      await wavPlayerRef.current.playBase64Wav(cached.audioBase64);
+      return;
+    }
+    speakQuickPrompt(spokenText);
+  }
+
+  async function handlePrecachePictureAndBilingualAudio() {
+    if (precachingPictureAudio) return;
+    setPrecachingPictureAudio(true);
+    setPictureCacheStatus(null);
+    try {
+      const items = buildMediaBundleAudioItems(lessonMedia);
+      const prog = await precacheTeacherAudioBatch({
+        items,
+        readingSpeed: child.readingSpeed,
+        coachPersona: activeTeacher.id,
+        voiceIntonation: activeIntonation.id,
+        coachingLanguage,
+        childId: child.id,
+      });
+      const cached = prog.alreadyCached + prog.newlyCached;
+      setPictureCacheStatus(
+        prog.skippedDueToLimit
+          ? `Cached ${cached}/${prog.total} clips. Cloud voice paused briefly to protect quota.`
+          : `Saved ${cached}/${prog.total} story & flashcard clips in ${activeTeacher.displayName}'s voice.`
+      );
+    } finally {
+      setPrecachingPictureAudio(false);
     }
   }
 
@@ -1690,10 +1752,10 @@ export function CoachingStudio({
 
           <button
             type="button"
-            disabled={savingSession || messages.length === 0}
+            disabled={savingSession || (messages.length === 0 && masteryTotal === 0)}
             onClick={handleFinishAndSave}
             className={`px-4 py-2.5 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2 ${
-              messages.length === 0
+              messages.length === 0 && masteryTotal === 0
                 ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                 : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
             }`}
@@ -1913,13 +1975,35 @@ export function CoachingStudio({
               </button>
 
               {activeCurriculumUnit.assessmentQuestions.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleLoadCuratedQuestion}
-                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Load Check Question ({activeCurriculumUnit.assessmentQuestions.length} pool)
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMasteryCheck(true);
+                      setShowMasteryQuizPanel((prev) => !prev);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                      showMasteryQuizPanel
+                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                        : 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {showMasteryQuizPanel
+                        ? 'Hide Timed Quiz'
+                        : `Start Timed Quiz Set (${Math.min(5, activeCurriculumUnit.assessmentQuestions.length)} Qs)`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLoadCuratedQuestion}
+                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Single Socratic Check ({activeCurriculumUnit.assessmentQuestions.length} pool)
+                  </button>
+                </>
               )}
               {deskMode === 'play_desk' && (
                 <button
@@ -2171,6 +2255,7 @@ export function CoachingStudio({
               scenes={lessonMedia.videoScenes}
               coachingLanguage={coachingLanguage}
               readingSpeed={child.readingSpeed}
+              childId={child.id}
               childName={child.name}
               sessionStarted={sessionStarted}
               subject={selectedSubject}
@@ -2207,18 +2292,52 @@ export function CoachingStudio({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs font-medium text-slate-500">
                     Picture Lesson <span aria-hidden="true">·</span> {selectedSubject}
+                    {lessonMedia.localSceneTag && (
+                      <>
+                        {' '}
+                        <span aria-hidden="true">·</span>{' '}
+                        <span className="text-emerald-700 font-semibold">
+                          {lessonMedia.localSceneTag}
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      speakQuickPrompt(`${lessonMedia.headline}. ${lessonMedia.writeUp}`)
-                    }
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                    <span>Hear Write-Up</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={precachingPictureAudio}
+                      onClick={() => void handlePrecachePictureAndBilingualAudio()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {precachingPictureAudio ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                      )}
+                      <span>Cache Story Voice</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void speakMediaCueWithCache(
+                          `writeup:${lessonMedia.key}`,
+                          `${lessonMedia.headline}. ${lessonMedia.writeUp}`
+                        )
+                      }
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                      <span>Hear {activeTeacher.displayName}</span>
+                    </button>
+                  </div>
                 </div>
+
+                {pictureCacheStatus && (
+                  <p className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
+                    {pictureCacheStatus}
+                  </p>
+                )}
 
                 <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 text-balance leading-tight">
                   {lessonMedia.headline}
@@ -2234,7 +2353,12 @@ export function CoachingStudio({
                     <button
                       key={cue.word}
                       type="button"
-                      onClick={() => speakQuickPrompt(cue.spokenText)}
+                      onClick={() =>
+                        void speakMediaCueWithCache(
+                          `cue:${lessonMedia.key}:${cue.word}`,
+                          cue.spokenText
+                        )
+                      }
                       className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#FAFBFD] hover:bg-sky-50/70 border border-slate-200 hover:border-sky-300 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -2253,8 +2377,98 @@ export function CoachingStudio({
                     </button>
                   ))}
                 </div>
+
+                {/* Bilingual Audio Flashcards for Yorùbá / Igbo / Hausa Heritage Localization */}
+                {lessonMedia.bilingualCards && lessonMedia.bilingualCards.length > 0 && (
+                  <div className="pt-2 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800">
+                      <span>Bilingual Audio Cards · Tap any card to hear pronunciation</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowReadAlongModal(true)}
+                        className="text-sky-700 hover:text-sky-800 underline cursor-pointer"
+                      >
+                        Open Bilingual Read-Along Story
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {lessonMedia.bilingualCards.map((card) => (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() =>
+                            void speakMediaCueWithCache(
+                              `card:${card.id}`,
+                              card.spokenPhrase
+                            )
+                          }
+                          className="bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-300 rounded-2xl p-3.5 text-left space-y-1 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="text-sm font-display font-bold"
+                              style={{ color: card.accentColor }}
+                            >
+                              {card.localText}
+                            </span>
+                            <Volume2 className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                          </div>
+                          <div className="text-xs font-semibold text-slate-900">
+                            {card.englishText}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            /{card.phoneticGuide}/
+                          </div>
+                          {card.culturalNote && (
+                            <p className="text-[11px] text-slate-600 leading-snug pt-0.5">
+                              {card.culturalNote}
+                            </p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
+          )}
+
+          {/* Multi-Question Timed Mastery Quiz & Score Breakdown */}
+          {showMasteryQuizPanel && activeCurriculumUnit && (
+            <MasteryQuizPanel
+              child={child}
+              unit={activeCurriculumUnit}
+              teacherName={activeTeacher.displayName}
+              deskMode={deskMode}
+              defaultTimed={deskMode === 'exam_desk' || timedCheckEnabled}
+              onSpeak={(text) => speakQuickPrompt(text)}
+              onQuestionGraded={({ receiptToken, passed, score }) => {
+                if (receiptToken) {
+                  masteryReceiptsRef.current.push(receiptToken);
+                }
+                masteryTotalRef.current += 1;
+                masteryScoreSumRef.current += score;
+                if (passed) {
+                  masteryPassedRef.current += 1;
+                }
+                sessionStarsRef.current += 1;
+                setMasteryTotal(masteryTotalRef.current);
+                setMasteryPassed(masteryPassedRef.current);
+                setSessionStars(sessionStarsRef.current);
+                setSessionStarted(true);
+                evaluateAndGrantBadges();
+              }}
+              onSaveProgressToProfile={handleFinishAndSave}
+              onPracticeWeakQuestions={(weakPrompts) => {
+                setShowMasteryQuizPanel(false);
+                void runPatientTurn(
+                  `Please help me gently practice these quiz ideas step by step: ${weakPrompts.slice(0, 2).join(' | ')}`,
+                  undefined,
+                  false
+                );
+              }}
+              onClose={() => setShowMasteryQuizPanel(false)}
+            />
           )}
 
           {/* Interactive Manipulative & STEM Visual Lab */}
@@ -2755,6 +2969,8 @@ export function CoachingStudio({
         <ReadAlongCoach
           child={child}
           coachName={activeTeacher.displayName}
+          coachPersona={activeTeacher.id}
+          voiceIntonation={activeIntonation.id}
           isNigerianIntonation={activeIntonation.isNigerian}
           onClose={() => setShowReadAlongModal(false)}
           onSpeakWord={(word) => speakQuickPrompt(word)}
