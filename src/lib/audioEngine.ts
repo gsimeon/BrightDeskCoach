@@ -231,3 +231,56 @@ export function pickBrowserVoiceForTeacher(params: {
   return bestVoice;
 }
 
+let sharedChimeCtx: AudioContext | null = null;
+
+function playChimeNotes(notesHz: number[], noteDurationSec = 0.14, gapSec = 0.08): void {
+  if (typeof window === 'undefined') return;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return;
+
+  try {
+    if (!sharedChimeCtx || sharedChimeCtx.state === 'closed') {
+      sharedChimeCtx = new AudioCtx();
+    }
+    const ctx = sharedChimeCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // ignore browser autoplay restriction
+      });
+    }
+
+    const startTime = ctx.currentTime + 0.02;
+    notesHz.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, startTime + idx * gapSec);
+
+      const t0 = startTime + idx * gapSec;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.11, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + noteDurationSec);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + noteDurationSec + 0.02);
+    });
+  } catch {
+    // non-fatal chime fallback
+  }
+}
+
+export function playStepCompleteChime(): void {
+  playChimeNotes([523.25, 659.25], 0.14, 0.09); // C5 -> E5 warm ding
+}
+
+export function playCelebrationChime(): void {
+  playChimeNotes([523.25, 659.25, 783.99, 1046.5], 0.18, 0.085); // C5 -> E5 -> G5 -> C6
+}
+
+export function playBadgeUnlockChime(): void {
+  playChimeNotes([587.33, 739.99, 880, 1174.66], 0.22, 0.09); // D5 -> F#5 -> A5 -> D6 fanfare
+}

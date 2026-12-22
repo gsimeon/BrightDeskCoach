@@ -633,10 +633,16 @@ export function createTutorRouter({
 
       const childName =
         access.child?.name || sanitizePlainText(body.childName, 50) || 'the child';
+      const subject = sanitizePlainText(body.subject, 60) || undefined;
+      const topic = sanitizePlainText(body.topic, 120) || undefined;
+      const coachingLanguage = validateCoachingLanguage(body.coachingLanguage);
       const text = await providers.transcription.transcribeAudio({
         audioBase64: audioCheck.audioBase64,
         mimeType: audioCheck.mimeType,
         childName,
+        ...(subject ? { subject } : {}),
+        ...(topic ? { topic } : {}),
+        coachingLanguage,
       });
       res.json({ text });
     } catch (error) {

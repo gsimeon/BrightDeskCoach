@@ -170,14 +170,14 @@ function buildTurnPrompt(params: TutorTurnRequestParams): string {
     return `Conversation:\n${recentHistory || '(Starting session)'}\n\n${child.name} responded: "${studentInput}"\n\nStep ${stepNumber}. ${
       isMasteryCheck
         ? `Evaluate ${child.name}'s answer accurately against the curriculum objective in masteryCheck (assessed=true, objectiveMet, score 0-100, status), give warm constructive feedback, and ask the next check question.`
-        : `Warmly acknowledge ${child.name}'s answer (earnedStar celebrates effort), reinforce the idea in 1-2 short sentences, ask one clear next question, and update stageCard.`
+        : `Warmly acknowledge ${child.name}'s spoken/typed response (earnedStar celebrates effort), teach or build on the concept in 1-2 encouraging sentences with a concrete example, invite ${child.name} to respond aloud or try the next small step, keep masteryCheck.assessed=false, and update stageCard.`
     }`;
   }
 
-  return `Start a fresh ${isMasteryCheck ? 'Mastery Check' : 'Guided Practice lesson'} with ${child.name} on "${topic}" (${subject}). Greet ${child.name} warmly by name in 1-2 short sentences, ${
+  return `Start a fresh ${isMasteryCheck ? 'Mastery Check' : 'Guided Tutoring lesson'} with ${child.name} on "${topic}" (${subject}). Greet ${child.name} warmly by name, ${
     isMasteryCheck
       ? 'set a gentle first check question aligned with the learning objective (assessed=false until the student responds),'
-      : 'share one tiny starter idea and ask one simple first question,'
+      : 'TEACH the first core idea simply using a relatable everyday example (do NOT quiz or test yet), and invite them to repeat a sound/word aloud or try a playful warm-up using their voice (set masteryCheck.assessed=false),'
   } and populate stageCard.`;
 }
 

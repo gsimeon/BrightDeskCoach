@@ -5,15 +5,20 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  Mic,
   RotateCcw,
   Sparkles,
+  Square,
   Volume2,
   X,
 } from 'lucide-react';
 import { getAuthIdToken } from '../lib/firebase';
 import { queueOfflineAttempt } from '../lib/offlinePacks';
+import { useVoiceRecorder } from '../lib/useVoiceRecorder';
+import { matchSpokenAnswerToChoice } from '../lib/voiceAnswerMatch';
 import {
   ChildProfile,
+  CoachingLanguage,
   CurriculumAssessmentQuestion,
   CurriculumUnit,
   MasteryStatus,
@@ -35,6 +40,7 @@ interface MasteryQuizPanelProps {
   unit: CurriculumUnit;
   teacherName: string;
   deskMode: StudioDeskMode;
+  coachingLanguage?: CoachingLanguage;
   defaultTimed?: boolean;
   onSpeak: (text: string) => void;
   onQuestionGraded: (result: {
@@ -60,6 +66,7 @@ export function MasteryQuizPanel({
   unit,
   teacherName,
   deskMode,
+  coachingLanguage = 'english',
   defaultTimed = true,
   onSpeak,
   onQuestionGraded,
@@ -83,6 +90,7 @@ export function MasteryQuizPanel({
   const [timeExpired, setTimeExpired] = useState(false);
   const [savingToProfile, setSavingToProfile] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [spokenBanner, setSpokenBanner] = useState<string | null>(null);
 
   const timerActiveRef = useRef(true);
   timerActiveRef.current = !quizCompleted;
@@ -109,9 +117,37 @@ export function MasteryQuizPanel({
   const currentQuestion = quizQuestions[currentIdx];
   const currentRecord = currentQuestion ? records[currentQuestion.id] : undefined;
 
+  const {
+    recording: voiceRecording,
+    transcribing: voiceTranscribing,
+    voiceError,
+    setVoiceError,
+    startRecording: startVoiceAnswer,
+    stopRecording: stopVoiceAnswer,
+  } = useVoiceRecorder({
+    childId: child.id,
+    childName: child.name,
+    subject: unit.subject,
+    topic: unit.topic,
+    coachingLanguage,
+    onTranscript: async (spoken) => {
+      if (!currentQuestion || currentRecord) return;
+      const match = matchSpokenAnswerToChoice(spoken, currentQuestion.choices);
+      if (match) {
+        setSpokenBanner(`Heard "${spoken}" → Selected "${match.matchedChoice}"`);
+        await handleSelectAnswer(match.matchedChoice);
+      } else {
+        setSpokenBanner(
+          `Heard "${spoken}". Say one of the answer choices (or "Option A / B / C / D") or tap a card below.`
+        );
+      }
+    },
+  });
+
   async function handleSelectAnswer(choice: string) {
     if (!currentQuestion || submitting || currentRecord) return;
     setErrorMsg(null);
+    setVoiceError(null);
     setSubmitting(true);
 
     try {
@@ -197,6 +233,8 @@ export function MasteryQuizPanel({
     if (currentIdx + 1 < quizQuestions.length) {
       setCurrentIdx((idx) => idx + 1);
       setErrorMsg(null);
+      setSpokenBanner(null);
+      setVoiceError(null);
     } else {
       setQuizCompleted(true);
     }
@@ -210,6 +248,8 @@ export function MasteryQuizPanel({
     setSecondsLeft(recommendedDurationSec);
     setElapsedSec(0);
     setErrorMsg(null);
+    setSpokenBanner(null);
+    setVoiceError(null);
   }
 
   const answeredList = quizQuestions.map((q) => records[q.id]).filter(Boolean);
@@ -355,6 +395,62 @@ export function MasteryQuizPanel({
           >
             <MathText text={currentQuestion.prompt} />
           </div>
+
+          {!currentRecord && (
+            <div className="bg-[#FAFBFD] border border-sky-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-sky-900">
+                  Answer by Voice or Tap a Card
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  {child.name} can speak the answer out loud (for example &ldquo;four&rdquo; or &ldquo;option B&rdquo;) or tap a choice below.
+                </p>
+              </div>
+              {voiceRecording ? (
+                <button
+                  type="button"
+                  onClick={stopVoiceAnswer}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                >
+                  <Square className="w-4 h-4" aria-hidden="true" />
+                  <span>Done Speaking</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={submitting || voiceTranscribing}
+                  onClick={() => {
+                    setSpokenBanner(null);
+                    void startVoiceAnswer();
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                >
+                  {voiceTranscribing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Mic className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>
+                    {voiceTranscribing
+                      ? 'Checking voice answer...'
+                      : `Speak Answer (${child.name})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {spokenBanner && (
+            <p className="text-xs font-medium text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2">
+              {spokenBanner}
+            </p>
+          )}
+
+          {voiceError && (
+            <p className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2">
+              {voiceError}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {currentQuestion.choices.map((choice) => {

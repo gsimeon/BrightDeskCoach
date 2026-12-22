@@ -74,6 +74,30 @@ export const BADGE_CATALOG: BadgeDefinition[] = [
     encouragement: 'Bravo! Your steady voice earned the Confident Speaker badge!',
     tone: 'emerald',
   },
+  {
+    id: 'first_lesson_spark',
+    title: 'Curious Learner',
+    language: 'general',
+    milestoneSummary: 'Completed an interactive teaching walkthrough before taking a quiz.',
+    encouragement: 'Awesome focus! Learning step by step unlocked the Curious Learner badge!',
+    tone: 'sky',
+  },
+  {
+    id: 'quiz_champion',
+    title: 'Quiz Champion',
+    language: 'general',
+    milestoneSummary: 'Scored 80% or higher on a Quiz Time Mastery Check.',
+    encouragement: 'Omo daadaa! You conquered Quiz Time and earned Quiz Champion!',
+    tone: 'amber',
+  },
+  {
+    id: 'steady_streak',
+    title: '3-Day Kind Streak',
+    language: 'general',
+    milestoneSummary: 'Practiced kindly across 3 days with rest shields supporting you.',
+    encouragement: 'Steady wins! You unlocked the 3-Day Kind Streak badge!',
+    tone: 'emerald',
+  },
 ];
 
 export function isFrenchSessionMeta(subject: string, lang?: CoachingLanguage): boolean {
@@ -119,6 +143,9 @@ export interface BadgeEvaluationInput {
     starsInSession: number;
     isFinishing?: boolean;
     completedReadAlong?: boolean;
+    completedLessonStep?: boolean;
+    quizMastered?: boolean;
+    streakDays?: number;
   };
 }
 
@@ -242,6 +269,25 @@ export function evaluateNewlyUnlockedBadges(input: BadgeEvaluationInput): BadgeD
     (currentSession && currentSession.turnsInSession >= 6)
   ) {
     grant('confident_speaker');
+  }
+
+  if (
+    currentSession?.completedLessonStep ||
+    childSessions.length >= 1 ||
+    Boolean(currentSession?.isFinishing && currentSession.turnsInSession >= 1)
+  ) {
+    grant('first_lesson_spark');
+  }
+
+  const hasHistoricMastery = childSessions.some(
+    (s) => s.masteryStatus === 'mastered' || (typeof s.masteryScore === 'number' && s.masteryScore >= 80)
+  );
+  if (currentSession?.quizMastered || hasHistoricMastery) {
+    grant('quiz_champion');
+  }
+
+  if ((currentSession?.streakDays ?? 0) >= 3) {
+    grant('steady_streak');
   }
 
   return newlyAwarded;

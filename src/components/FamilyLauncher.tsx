@@ -1,6 +1,8 @@
 import { FormEvent, useState } from 'react';
 import {
   ArrowRight,
+  Award,
+  Bell,
   BookOpen,
   Compass,
   Download,
@@ -14,6 +16,7 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
+import { BADGE_CATALOG } from '../data/badges';
 import {
   COACH_PERSONAS,
   COACH_PERSONA_LIST,
@@ -31,6 +34,7 @@ import {
 import { pickBrowserVoiceForTeacher } from '../lib/audioEngine';
 import { CreateChildInput } from '../lib/firebase';
 import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
+import { buildWeeklyParentReport, loadChildReminderPref } from '../lib/weeklyReport';
 import {
   ChildProfile,
   CoachingSession,
@@ -42,6 +46,7 @@ import {
   VisualSupportLevel,
   VoiceIntonation,
 } from '../types';
+import { BadgeAlbumModal } from './BadgeAlbumModal';
 import { ChildAvatar } from './ChildAvatar';
 
 interface FamilyLauncherProps {
@@ -88,6 +93,7 @@ export function FamilyLauncher({
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [downloadingTravelPack, setDownloadingTravelPack] = useState(false);
   const [travelPackNote, setTravelPackNote] = useState<string | null>(null);
+  const [albumChild, setAlbumChild] = useState<ChildProfile | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [nameDraft, setNameDraft] = useState('');
@@ -682,6 +688,11 @@ export function FamilyLauncher({
               const isPatientMode = child.speechMode === 'patient_turn';
               const tier = computeThreeTierProgress(child, sessions);
               const questSteps = buildDailyQuestForChild(child, sessions);
+              const reminderPref = loadChildReminderPref(child.id);
+              const weeklyReport = reminderPref.enabled
+                ? buildWeeklyParentReport(child, sessions)
+                : null;
+              const topReminder = weeklyReport?.reminders[0];
               const decodedAssigned = (child.assignedTopics ?? [])
                 .map((entry) => decodeAssignedTopicEntry(entry))
                 .filter((item): item is NonNullable<typeof item> => Boolean(item));
@@ -835,11 +846,59 @@ export function FamilyLauncher({
                         <Star className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
                         <span className="font-mono-num">{tier.effortStars}</span> effort stars
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setAlbumChild(child)}
+                        className="inline-flex items-center gap-1 text-amber-800 hover:text-amber-950 font-semibold cursor-pointer"
+                      >
+                        <Award className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                        <span className="font-mono-num">
+                          {(child.earnedBadges ?? []).length}/{BADGE_CATALOG.length} badges
+                        </span>
+                      </button>
                       <span className="inline-flex items-center gap-1 text-slate-600">
                         <Sparkles className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
                         {isPatientMode ? 'Patient Voice' : 'Live Voice'}
                       </span>
                     </div>
+
+                    {topReminder && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleLaunchTopic(child, {
+                            unitId: topReminder.unitId,
+                            subject: topReminder.subject,
+                            topic: topReminder.topic,
+                          })
+                        }
+                        className={`w-full text-left rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          topReminder.severity === 'overdue'
+                            ? 'bg-amber-50/80 border-amber-200 hover:border-amber-300'
+                            : 'bg-sky-50/70 border-sky-200 hover:border-sky-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Bell
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              topReminder.severity === 'overdue'
+                                ? 'text-amber-700'
+                                : 'text-sky-700'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-slate-900 truncate">
+                              {topReminder.title}
+                            </div>
+                            <div className="text-[10px] text-slate-600 truncate">
+                              Tap to practice now ({topReminder.subject})
+                            </div>
+                          </div>
+                        </div>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -855,6 +914,14 @@ export function FamilyLauncher({
             })}
           </div>
         </section>
+      )}
+
+      {albumChild && (
+        <BadgeAlbumModal
+          child={albumChild}
+          earnedBadgeIds={albumChild.earnedBadges ?? []}
+          onClose={() => setAlbumChild(null)}
+        />
       )}
     </main>
   );

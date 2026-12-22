@@ -65,3 +65,33 @@ test('evaluateNewlyUnlockedBadges unlocks Heritage & World Polyglot for Yoruba/S
   assert.equal(withYoruba.some((b) => b.id === 'heritage_polyglot'), true);
 });
 
+test('evaluateNewlyUnlockedBadges unlocks collectible lesson, quiz, and streak badges', () => {
+  const withStep = evaluateNewlyUnlockedBadges({
+    existingBadgeIds: [],
+    childSessions: [],
+    currentSession: {
+      subject: 'Mathematics',
+      coachingLanguage: 'english',
+      turnsInSession: 1,
+      starsInSession: 1,
+      completedLessonStep: true,
+    },
+  });
+  assert.equal(withStep.some((b) => b.id === 'first_lesson_spark'), true);
+
+  const withQuiz = evaluateNewlyUnlockedBadges({
+    existingBadgeIds: ['first_lesson_spark'],
+    childSessions: [],
+    currentSession: {
+      subject: 'Mathematics',
+      coachingLanguage: 'english',
+      turnsInSession: 1,
+      starsInSession: 2,
+      quizMastered: true,
+      streakDays: 3,
+    },
+  });
+  assert.equal(withQuiz.some((b) => b.id === 'quiz_champion'), true);
+  assert.equal(withQuiz.some((b) => b.id === 'steady_streak'), true);
+});
+

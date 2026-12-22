@@ -1,7 +1,10 @@
 import { FormEvent, useState } from 'react';
 import {
   Award,
+  Bell,
+  CalendarPlus,
   Check,
+  Copy,
   Download,
   KeyRound,
   Loader2,
@@ -9,6 +12,7 @@ import {
   Printer,
   Save,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -41,6 +45,14 @@ import {
 } from '../lib/firebase';
 import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
 import {
+  buildStudyReminderIcs,
+  buildWeeklyParentReport,
+  ChildReminderPref,
+  formatWeeklyReportText,
+  loadChildReminderPref,
+  saveChildReminderPref,
+} from '../lib/weeklyReport';
+import {
   ChildProfile,
   CoachingSession,
   CoachPersonaId,
@@ -52,6 +64,7 @@ import {
   VisualSupportLevel,
   VoiceIntonation,
 } from '../types';
+import { BadgeAlbumModal } from './BadgeAlbumModal';
 import { ChildAvatar } from './ChildAvatar';
 import { ChildProgressChart } from './ChildProgressChart';
 
@@ -141,11 +154,18 @@ export function ParentCorner({
   const [childDraft, setChildDraft] = useState<ChildProfile | null>(activeChild ?? null);
   const [savingChild, setSavingChild] = useState(false);
   const [childSavedFlag, setChildSavedFlag] = useState(false);
+  const [copiedReportChildId, setCopiedReportChildId] = useState<string | null>(null);
+  const [showBadgeAlbumModal, setShowBadgeAlbumModal] = useState(false);
+  const [reminderPref, setReminderPref] = useState<ChildReminderPref>(() =>
+    activeChild ? loadChildReminderPref(activeChild.id) : { enabled: true, timeHHMM: '16:30' }
+  );
 
   function selectChildTab(child: ChildProfile) {
     setSelectedChildId(child.id);
     setChildDraft({ ...child });
     setChildSavedFlag(false);
+    setCopiedReportChildId(null);
+    setReminderPref(loadChildReminderPref(child.id));
     setConfirmClearChildId(null);
     setConfirmDeleteChildId(null);
   }
@@ -922,9 +942,19 @@ export function ParentCorner({
                     </p>
                   </div>
                 </div>
-                <span className="text-xs font-semibold text-slate-700 font-mono-num">
-                  {(activeChild.earnedBadges ?? []).length} / {BADGE_CATALOG.length} unlocked
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-semibold text-slate-700 font-mono-num">
+                    {(activeChild.earnedBadges ?? []).length} / {BADGE_CATALOG.length} unlocked
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowBadgeAlbumModal(true)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Award className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                    <span>Open Sticker Album</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -978,86 +1008,264 @@ export function ParentCorner({
               </div>
             </section>
 
-            {/* Weekly Family Digest & Printable Practice Sheet */}
+            {/* Actionable Weekly Family Digest, Reminders & Printable Practice Sheet */}
             {(() => {
               const tier = computeThreeTierProgress(activeChild, sessions);
-              const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-              const weeklySessions = childSessions.filter((s) => {
-                const parsed = s.createdAtIso ? Date.parse(s.createdAtIso) : NaN;
-                return Number.isFinite(parsed) && parsed >= sevenDaysAgo;
-              });
-              const weeklyStars = weeklySessions.reduce(
-                (sum, s) => sum + (s.effortStars ?? s.starsAwarded ?? 0),
-                0
-              );
+              const report = buildWeeklyParentReport(activeChild, sessions);
+
+              const handleCopyWeeklyBrief = async () => {
+                const brief = formatWeeklyReportText(activeChild, report, family.displayName);
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(brief);
+                  }
+                  setCopiedReportChildId(activeChild.id);
+                  window.setTimeout(() => setCopiedReportChildId(null), 2600);
+                } catch {
+                  // ignore clipboard failure
+                }
+              };
+
+              const handleDownloadIcs = () => {
+                const ics = buildStudyReminderIcs(activeChild, reminderPref.timeHHMM);
+                const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `brightdesk-reminder-${activeChild.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ics`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+              };
 
               return (
                 <>
                   <section
-                    aria-label="Weekly family digest"
-                    className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+                    aria-label="Weekly family digest and homework reminders"
+                    className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6"
                   >
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-semibold uppercase tracking-wider text-sky-700">
-                        Weekly Family Digest <span aria-hidden="true">·</span> {activeFrameworkOpt.shortLabel}
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-sky-700">
+                          Actionable Weekly Parent Report <span aria-hidden="true">·</span> {activeFrameworkOpt.shortLabel}
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-slate-900">
+                          {activeChild.name}&apos;s 7-Day Learning Brief &amp; Home Action Plan
+                        </h3>
+                        <p className="text-sm text-slate-600 leading-relaxed">
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {report.weeklySessionsCount}
+                          </span>{' '}
+                          sessions across{' '}
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {report.activeDaysCount}/7
+                          </span>{' '}
+                          days <span aria-hidden="true">·</span>{' '}
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {report.weeklyStars}
+                          </span>{' '}
+                          effort stars <span aria-hidden="true">·</span>{' '}
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {activeChild.streakDays ?? 0}
+                          </span>
+                          -day kind streak ({activeChild.streakFreezeRemaining ?? 2} rest shields)
+                          {report.averageVerifiedScorePct !== null
+                            ? ` · ${report.averageVerifiedScorePct}% verified quiz avg`
+                            : ''}
+                          {typeof activeChild.recentFluencyWcpm === 'number' &&
+                          activeChild.recentFluencyWcpm > 0
+                            ? ` · ${activeChild.recentFluencyWcpm} WCPM reading speed`
+                            : ''}
+                        </p>
                       </div>
-                      <h3 className="font-display text-lg font-bold text-slate-900">
-                        {activeChild.name}&apos;s 7-Day Learning Summary
-                      </h3>
-                      <p className="text-sm text-slate-600 leading-relaxed">
-                        <span className="font-mono-num font-semibold text-slate-900">
-                          {weeklySessions.length}
-                        </span>{' '}
-                        sessions this week <span aria-hidden="true">·</span>{' '}
-                        <span className="font-mono-num font-semibold text-slate-900">
-                          {weeklyStars}
-                        </span>{' '}
-                        effort stars <span aria-hidden="true">·</span>{' '}
-                        <span className="font-mono-num font-semibold text-slate-900">
-                          {activeChild.streakDays ?? 0}
-                        </span>
-                        -day kind streak ({activeChild.streakFreezeRemaining ?? 2} rest shields)
-                        {typeof activeChild.recentFluencyWcpm === 'number' &&
-                        activeChild.recentFluencyWcpm > 0
-                          ? ` · ${activeChild.recentFluencyWcpm} WCPM reading speed`
-                          : ''}
-                      </p>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={downloadingTravelPack}
-                        onClick={async () => {
-                          setDownloadingTravelPack(true);
-                          try {
-                            const res = await downloadThreeLessonsOffline(activeChild, sessions);
-                            setTravelPackNote(
-                              `Downloaded ${res.savedUnits.length} lessons and ${res.cachedAssetCount} visual assets for ${activeChild.name}'s offline travel.`
-                            );
-                          } finally {
-                            setDownloadingTravelPack(false);
-                          }
-                        }}
-                        className="min-h-[44px] px-4 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
-                      >
-                        {downloadingTravelPack ? (
-                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Download className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-                        )}
-                        <span>Download 3 Travel Lessons</span>
-                      </button>
-
-                      {printableUnit && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => window.print()}
-                          className="min-h-[44px] px-4 py-2 bg-[#FAFBFD] hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                          onClick={() => void handleCopyWeeklyBrief()}
+                          className="min-h-[42px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                         >
-                          <Printer className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                          <span>Print Offline Practice Sheet</span>
+                          {copiedReportChildId === activeChild.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedReportChildId === activeChild.id
+                              ? 'Brief Copied!'
+                              : 'Copy WhatsApp / Email Brief'}
+                          </span>
                         </button>
+
+                        <button
+                          type="button"
+                          disabled={downloadingTravelPack}
+                          onClick={async () => {
+                            setDownloadingTravelPack(true);
+                            try {
+                              const res = await downloadThreeLessonsOffline(activeChild, sessions);
+                              setTravelPackNote(
+                                `Downloaded ${res.savedUnits.length} lessons and ${res.cachedAssetCount} visual assets for ${activeChild.name}'s offline travel.`
+                              );
+                            } finally {
+                              setDownloadingTravelPack(false);
+                            }
+                          }}
+                          className="min-h-[42px] px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                        >
+                          {downloadingTravelPack ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                          )}
+                          <span>Download 3 Travel Lessons</span>
+                        </button>
+
+                        {printableUnit && (
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="min-h-[42px] px-3.5 py-2 bg-[#FAFBFD] hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                            <span>Print Practice Sheet</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 7-Day Activity Strip */}
+                    <div className="grid grid-cols-7 gap-2">
+                      {report.dailyActivity.map((day) => (
+                        <div
+                          key={day.dateIso}
+                          className={`rounded-2xl border px-2 py-2.5 text-center space-y-1 ${
+                            day.active
+                              ? 'bg-emerald-50/80 border-emerald-200'
+                              : 'bg-[#FAFBFD] border-slate-200/80'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold text-slate-600">
+                            {day.dayShort}
+                          </div>
+                          <div
+                            className={`text-sm font-bold font-mono-num ${
+                              day.active ? 'text-emerald-800' : 'text-slate-400'
+                            }`}
+                          >
+                            {day.sessionsCount > 0 ? `${day.sessionsCount}x` : '—'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* 3 Actionable Coaching Takeaways */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="bg-emerald-50/50 border border-emerald-200/80 rounded-2xl p-4 space-y-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                          Strength Observed
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed">
+                          {report.strengthTakeaway}
+                        </p>
+                      </div>
+                      <div className="bg-amber-50/50 border border-amber-200/80 rounded-2xl p-4 space-y-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+                          Gentle Support Focus
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed">
+                          {report.supportTakeaway}
+                        </p>
+                      </div>
+                      <div className="bg-sky-50/50 border border-sky-200/80 rounded-2xl p-4 space-y-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-800 flex items-center gap-1">
+                          <Sparkles className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                          <span>Tonight&apos;s Home Action</span>
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed">
+                          {report.homeActionTip}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Homework Reminders & Daily Study Schedule */}
+                    <div className="pt-4 border-t border-slate-100 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <Bell className="w-4 h-4 text-amber-600" aria-hidden="true" />
+                          <h4 className="font-display text-sm font-bold text-slate-900">
+                            Homework &amp; Study Reminders for {activeChild.name}
+                          </h4>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reminderPref.enabled}
+                              onChange={(e) => {
+                                const next = { ...reminderPref, enabled: e.target.checked };
+                                setReminderPref(next);
+                                saveChildReminderPref(activeChild.id, next);
+                              }}
+                              className="rounded border-slate-300 text-sky-600"
+                            />
+                            <span>Launcher reminder alerts</span>
+                          </label>
+
+                          <input
+                            type="time"
+                            aria-label="Daily study reminder time"
+                            value={reminderPref.timeHHMM}
+                            onChange={(e) => {
+                              const next = { ...reminderPref, timeHHMM: e.target.value || '16:30' };
+                              setReminderPref(next);
+                              saveChildReminderPref(activeChild.id, next);
+                            }}
+                            className="min-h-[36px] px-2.5 py-1 bg-[#FAFBFD] border border-slate-200 rounded-xl text-xs font-mono-num text-slate-800"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={handleDownloadIcs}
+                            className="min-h-[36px] px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <CalendarPlus className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                            <span>Add Calendar Reminder (.ics)</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {report.reminders.length === 0 ? (
+                        <p className="text-xs text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-2.5">
+                          All caught up! {activeChild.name} has no overdue assigned homework or stale review topics right now.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {report.reminders.map((rem) => (
+                            <div
+                              key={rem.id}
+                              className={`rounded-2xl border p-3.5 space-y-1 ${
+                                rem.severity === 'overdue'
+                                  ? 'bg-amber-50/70 border-amber-200'
+                                  : 'bg-[#FAFBFD] border-slate-200'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-slate-900">{rem.title}</span>
+                                <span
+                                  className={`font-semibold whitespace-nowrap shrink-0 ${
+                                    rem.severity === 'overdue' ? 'text-amber-800' : 'text-sky-700'
+                                  }`}
+                                >
+                                  {rem.severity === 'overdue' ? 'Action Needed' : 'Due Today'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 leading-relaxed">{rem.detail}</p>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </section>
@@ -1694,6 +1902,13 @@ export function ParentCorner({
             </div>
           </div>
         </section>
+      )}
+      {showBadgeAlbumModal && activeChild && (
+        <BadgeAlbumModal
+          child={activeChild}
+          earnedBadgeIds={activeChild.earnedBadges ?? []}
+          onClose={() => setShowBadgeAlbumModal(false)}
+        />
       )}
     </main>
   );

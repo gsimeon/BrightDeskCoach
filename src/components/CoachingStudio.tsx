@@ -5,6 +5,8 @@ import {
   BookOpen,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Download,
   FileText,
@@ -12,6 +14,7 @@ import {
   Languages,
   Lightbulb,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Play,
@@ -54,6 +57,9 @@ import {
   float32ToBase64Pcm16,
   PcmStreamPlayer,
   pickBrowserVoiceForTeacher,
+  playBadgeUnlockChime,
+  playCelebrationChime,
+  playStepCompleteChime,
   WavAudioPlayer,
 } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
@@ -64,6 +70,7 @@ import {
   saveOfflinePackBundle,
 } from '../lib/offlinePacks';
 import { readSseStream } from '../lib/sseStream';
+import { matchSpokenAnswerToChoice } from '../lib/voiceAnswerMatch';
 import {
   ChildProfile,
   CoachingLanguage,
@@ -81,7 +88,9 @@ import {
   TutorTurnResponse,
   VoiceIntonation,
 } from '../types';
+import { BadgeAlbumModal } from './BadgeAlbumModal';
 import { ChildAvatar } from './ChildAvatar';
+import { InteractiveLessonStage } from './InteractiveLessonStage';
 import { InteractiveStageWidget } from './InteractiveStageWidgets';
 import { LessonVideoPlayer } from './LessonVideoPlayer';
 import { MasteryQuizPanel } from './MasteryQuizPanel';
@@ -202,7 +211,15 @@ export function CoachingStudio({
   const [showEssayRubric, setShowEssayRubric] = useState(false);
   const [showSnapModal, setShowSnapModal] = useState(false);
   const [showReadAlongModal, setShowReadAlongModal] = useState(false);
+  const [showBadgeAlbum, setShowBadgeAlbum] = useState(false);
   const [showMasteryQuizPanel, setShowMasteryQuizPanel] = useState(false);
+  const [activeStudioStage, setActiveStudioStage] = useState<'story' | 'practice' | 'quiz'>('story');
+  const [autoMicEnabled, setAutoMicEnabled] = useState<boolean>(
+    () => normalizeSpeechMode(child.speechMode) === 'patient_turn'
+  );
+  const [celebrationBannerMsg, setCelebrationBannerMsg] = useState<string | null>(null);
+  const [learningCompleted, setLearningCompleted] = useState(false);
+  const [quizGateNotice, setQuizGateNotice] = useState<string | null>(null);
   const [precachingPictureAudio, setPrecachingPictureAudio] = useState(false);
   const [pictureCacheStatus, setPictureCacheStatus] = useState<string | null>(null);
   const [offlinePackStatusMsg, setOfflinePackStatusMsg] = useState<string | null>(null);
@@ -287,9 +304,17 @@ export function CoachingStudio({
   const seenCuratedIdsRef = useRef<string[]>([]);
   const childTurnsCountRef = useRef(0);
   const selectedSubjectRef = useRef(selectedSubject);
+  const selectedTopicRef = useRef(selectedTopic);
   const coachingLanguageRef = useRef(coachingLanguage);
   const activeTeacherRef = useRef(activeTeacher);
   const activeIntonationRef = useRef(activeIntonation);
+  const stageChoicesRef = useRef<string[]>(stageCard.choices ?? []);
+  const autoMicEnabledRef = useRef(autoMicEnabled);
+  const activeStudioStageRef = useRef(activeStudioStage);
+  const speechModeRef = useRef(speechMode);
+  const pendingAutoMicAfterSpeechRef = useRef(false);
+  const autoMicTimerRef = useRef<number | null>(null);
+  const celebrationTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
@@ -303,7 +328,12 @@ export function CoachingStudio({
 
   useEffect(() => {
     selectedSubjectRef.current = selectedSubject;
-  }, [selectedSubject]);
+    selectedTopicRef.current = selectedTopic;
+  }, [selectedSubject, selectedTopic]);
+
+  useEffect(() => {
+    stageChoicesRef.current = stageCard.choices ?? [];
+  }, [stageCard.choices]);
 
   useEffect(() => {
     coachingLanguageRef.current = coachingLanguage;
@@ -313,6 +343,18 @@ export function CoachingStudio({
     activeTeacherRef.current = activeTeacher;
     activeIntonationRef.current = activeIntonation;
   }, [activeTeacher, activeIntonation]);
+
+  useEffect(() => {
+    autoMicEnabledRef.current = autoMicEnabled;
+  }, [autoMicEnabled]);
+
+  useEffect(() => {
+    activeStudioStageRef.current = activeStudioStage;
+  }, [activeStudioStage]);
+
+  useEffect(() => {
+    speechModeRef.current = speechMode;
+  }, [speechMode]);
 
   useEffect(() => {
     if (
@@ -387,6 +429,11 @@ export function CoachingStudio({
     setShowExamHints(false);
     setShowEssayRubric(false);
     setShowMasteryQuizPanel(false);
+    setActiveStudioStage('story');
+    setAutoMicEnabled(normalizeSpeechMode(child.speechMode) === 'patient_turn');
+    setCelebrationBannerMsg(null);
+    setLearningCompleted(false);
+    setQuizGateNotice(null);
     setPictureCacheStatus(null);
     setOfflinePackStatusMsg(null);
     const nextTeacher = getEffectiveTeacherSettings(
@@ -407,18 +454,23 @@ export function CoachingStudio({
     );
     setStageCard({
       title: `Ready for ${child.name}`,
-      promptDisplay: `Choose a topic above and tap "Start Lesson" to meet ${nextTeacher.persona.displayName}!`,
+      promptDisplay: `Explore the interactive lesson steps above, or tap "Start Lesson" to hear ${nextTeacher.persona.displayName} teach first!`,
       visualHint:
         child.speechMode === 'patient_turn'
-          ? `Zero-rush mode is on: ${nextTeacher.persona.displayName} waits patiently until you tap Done Speaking.`
-          : `You can speak freely with ${nextTeacher.persona.displayName} or tap helpful answer cards.`,
+          ? `Zero-rush mode is on: ${nextTeacher.persona.displayName} teaches step-by-step and waits patiently until you tap Done Speaking.`
+          : `${nextTeacher.persona.displayName} will teach the lesson with you before Quiz Time unlocks.`,
       choices: [],
-      stepLabel: 'Welcome Desk',
+      stepLabel: '1. Learn Together',
     });
   }, [child.id, initialLaunchTarget?.subject, initialLaunchTarget?.topic]);
 
   useEffect(() => {
     setLessonImageFailed(false);
+    setLearningCompleted(false);
+    setQuizGateNotice(null);
+    setShowMasteryQuizPanel(false);
+    setActiveStudioStage('story');
+    setIsMasteryCheck(false);
     const hasVideo = topicHasVideoLesson(selectedSubject, selectedTopic, coachingLanguage);
     if (!hasVideo) {
       setStageViewMode('picture');
@@ -427,9 +479,27 @@ export function CoachingStudio({
     }
   }, [selectedSubject, selectedTopic, coachingLanguage, child.age, child.visualSupportLevel]);
 
+  function triggerCelebrationBanner(message: string, chimeType: 'step' | 'celebrate' = 'step') {
+    if (chimeType === 'celebrate') {
+      playCelebrationChime();
+    } else {
+      playStepCompleteChime();
+    }
+    if (celebrationTimerRef.current !== null) {
+      window.clearTimeout(celebrationTimerRef.current);
+    }
+    setCelebrationBannerMsg(message);
+    celebrationTimerRef.current = window.setTimeout(() => {
+      setCelebrationBannerMsg(null);
+      celebrationTimerRef.current = null;
+    }, 4500);
+  }
+
   function evaluateAndGrantBadges(options?: {
     isFinishing?: boolean;
     overrideStars?: number;
+    completedLessonStep?: boolean;
+    quizMastered?: boolean;
   }): string[] {
     const newlyAwarded = evaluateNewlyUnlockedBadges({
       existingBadgeIds: knownBadgesRef.current,
@@ -440,10 +510,14 @@ export function CoachingStudio({
         turnsInSession: childTurnsCountRef.current,
         starsInSession: options?.overrideStars ?? sessionStarsRef.current,
         isFinishing: options?.isFinishing,
+        completedLessonStep: options?.completedLessonStep,
+        quizMastered: options?.quizMastered ?? masteryPassedRef.current > 0,
+        streakDays: child.streakDays,
       },
     });
 
     if (newlyAwarded.length > 0) {
+      playBadgeUnlockChime();
       const merged = Array.from(
         new Set([...knownBadgesRef.current, ...newlyAwarded.map((b) => b.id)])
       );
@@ -541,7 +615,50 @@ export function CoachingStudio({
     }
   }
 
+  function clearAutoMicTimer() {
+    pendingAutoMicAfterSpeechRef.current = false;
+    if (autoMicTimerRef.current !== null) {
+      window.clearTimeout(autoMicTimerRef.current);
+      autoMicTimerRef.current = null;
+    }
+  }
+
+  function scheduleAutoOpenMicIfEligible() {
+    if (
+      !autoMicEnabledRef.current ||
+      speechModeRef.current !== 'patient_turn' ||
+      activeStudioStageRef.current !== 'practice' ||
+      showSnapModal ||
+      showReadAlongModal ||
+      showBadgeAlbum
+    ) {
+      return;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      return;
+    }
+    if (autoMicTimerRef.current !== null) {
+      window.clearTimeout(autoMicTimerRef.current);
+    }
+    autoMicTimerRef.current = window.setTimeout(() => {
+      autoMicTimerRef.current = null;
+      if (
+        autoMicEnabledRef.current &&
+        speechModeRef.current === 'patient_turn' &&
+        activeStudioStageRef.current === 'practice' &&
+        (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive')
+      ) {
+        void startPatientRecording();
+      }
+    }, 380);
+  }
+
   function cleanupAllAudioAndSocket() {
+    clearAutoMicTimer();
+    if (celebrationTimerRef.current !== null) {
+      window.clearTimeout(celebrationTimerRef.current);
+      celebrationTimerRef.current = null;
+    }
     if (activeAbortRef.current) {
       activeAbortRef.current.abort();
       activeAbortRef.current = null;
@@ -708,6 +825,7 @@ export function CoachingStudio({
     setErrorMsg(null);
     setStreamingCoachReply('');
     setStudioState('thinking');
+    clearAutoMicTimer();
 
     activeAbortRef.current?.abort();
     const controller = new AbortController();
@@ -721,9 +839,18 @@ export function CoachingStudio({
       }
     }
 
+    pendingAutoMicAfterSpeechRef.current =
+      autoMicEnabledRef.current &&
+      speechModeRef.current === 'patient_turn' &&
+      activeStudioStageRef.current === 'practice';
+
     pcmPlayerRef.current?.resetTurn();
     pcmPlayerRef.current?.setOnDrain(() => {
       setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+      if (pendingAutoMicAfterSpeechRef.current) {
+        pendingAutoMicAfterSpeechRef.current = false;
+        scheduleAutoOpenMicIfEligible();
+      }
     });
 
     let nextMessages = [...messages];
@@ -797,6 +924,10 @@ export function CoachingStudio({
           child.readingSpeed,
           () => {
             setStudioState((prev) => (prev === 'speaking' ? 'idle' : prev));
+            if (pendingAutoMicAfterSpeechRef.current) {
+              pendingAutoMicAfterSpeechRef.current = false;
+              scheduleAutoOpenMicIfEligible();
+            }
           }
         );
       };
@@ -852,6 +983,9 @@ export function CoachingStudio({
           };
           setMessages((prev) => [...prev, coachEntry]);
           setSessionStarted(true);
+          if (childTurnsCountRef.current >= 2) {
+            setLearningCompleted(true);
+          }
           setStudioState('speaking');
           evaluateAndGrantBadges();
           if (ttsFallbackRequested) {
@@ -887,8 +1021,13 @@ export function CoachingStudio({
           setErrorMsg(ttsWarningMessage);
         }
         setStudioState('idle');
+        if (receivedTurn && pendingAutoMicAfterSpeechRef.current) {
+          pendingAutoMicAfterSpeechRef.current = false;
+          scheduleAutoOpenMicIfEligible();
+        }
       }
     } catch (err) {
+      pendingAutoMicAfterSpeechRef.current = false;
       if ((err as Error)?.name === 'AbortError') return;
       setStreamingCoachReply('');
       setStudioState('idle');
@@ -952,6 +1091,43 @@ export function CoachingStudio({
         setStudioState('thinking');
         try {
           const base64 = await blobToBase64(blob);
+
+          // If learner is answering a Single Socratic Check, transcribe & match to choices
+          if (activeCuratedQuestionRef.current) {
+            const idToken = await getAuthIdToken();
+            const transcribeRes = await fetch('/api/tutor/transcribe', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+              },
+              body: JSON.stringify({
+                childId: child.id,
+                childName: child.name,
+                subject: selectedSubjectRef.current,
+                topic: selectedTopicRef.current,
+                coachingLanguage: coachingLanguageRef.current,
+                audioBase64: base64,
+                mimeType: recordedType,
+              }),
+            });
+            const tData = (await transcribeRes.json().catch(() => ({}))) as {
+              text?: string;
+              error?: string;
+            };
+            const spoken = (tData.text ?? '').trim();
+            if (!transcribeRes.ok || !spoken) {
+              setStudioState('idle');
+              setErrorMsg(
+                tData.error || 'We did not catch any words — try speaking clearly or tap a card.'
+              );
+              return;
+            }
+            const matched = matchSpokenAnswerToChoice(spoken, stageChoicesRef.current);
+            await handleStudentTextOrChoice(matched?.matchedChoice || spoken);
+            return;
+          }
+
           await runPatientTurn(undefined, {
             audioBase64: base64,
             mimeType: recordedType,
@@ -1361,8 +1537,66 @@ export function CoachingStudio({
     setSavedSummary(null);
   }
 
-  function handleLoadCuratedQuestion() {
+  function switchToStage(targetStage: 'story' | 'practice' | 'quiz', bypassGate = false) {
+    clearAutoMicTimer();
+    if (targetStage === 'quiz') {
+      if (!bypassGate && !learningCompleted) {
+        setQuizGateNotice(
+          `Let ${activeTeacher.displayName} teach first! Finish the Story & Concept steps (or talk together for 2 turns) to unlock Quiz Time.`
+        );
+        return;
+      }
+      setQuizGateNotice(null);
+      setIsMasteryCheck(true);
+      setActiveStudioStage('quiz');
+      if (activeCurriculumUnit && activeCurriculumUnit.assessmentQuestions.length > 0) {
+        setShowMasteryQuizPanel(true);
+      }
+      return;
+    }
+
+    setQuizGateNotice(null);
+    if (targetStage === 'practice') {
+      setLearningCompleted(true);
+      setIsMasteryCheck(false);
+      setShowMasteryQuizPanel(false);
+      setActiveStudioStage('practice');
+      triggerCelebrationBanner(
+        `Awesome job exploring the story! Now practice with ${activeTeacher.displayName}.`,
+        'step'
+      );
+      evaluateAndGrantBadges({ completedLessonStep: true });
+      if (!sessionStarted) {
+        handleStartLesson();
+      }
+      return;
+    }
+
+    setIsMasteryCheck(false);
+    setShowMasteryQuizPanel(false);
+    setActiveStudioStage('story');
+  }
+
+  function handleAttemptQuizAction(action: () => void) {
+    if (!learningCompleted) {
+      setQuizGateNotice(
+        `Let ${activeTeacher.displayName} teach first! Finish the interactive lesson steps (or chat for 2 turns) to unlock Quiz Time.`
+      );
+      return;
+    }
+    setQuizGateNotice(null);
+    action();
+  }
+
+  function handleLoadCuratedQuestion(bypassLearningGate = false) {
     if (!activeCurriculumUnit || activeCurriculumUnit.assessmentQuestions.length === 0) return;
+    if (!bypassLearningGate && !learningCompleted) {
+      setQuizGateNotice(
+        `Let ${activeTeacher.displayName} teach first! Complete the interactive lesson steps or talk together before starting Quiz Time.`
+      );
+      return;
+    }
+    setQuizGateNotice(null);
     const questions = activeCurriculumUnit.assessmentQuestions;
     const q = pickNextUnitQuestion(activeCurriculumUnit, seenCuratedIdsRef.current) ?? questions[0];
     if (!seenCuratedIdsRef.current.includes(q.id)) {
@@ -1377,6 +1611,8 @@ export function CoachingStudio({
     setErrorMsg(null);
     setCuratedQuestionIdx((prev) => prev + 1);
     setIsMasteryCheck(true);
+    setShowMasteryQuizPanel(false);
+    setActiveStudioStage('quiz');
     setSessionStarted(true);
     if (deskMode === 'exam_desk' && timedCheckEnabled) {
       setTimerSecondsLeft(60);
@@ -1524,6 +1760,10 @@ export function CoachingStudio({
       });
 
       setSavedSummary(saved);
+      triggerCelebrationBanner(
+        `Hooray, ${child.name}! Lesson saved with +${starsAwarded} stars!`,
+        'celebrate'
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save session progress.');
     } finally {
@@ -1752,6 +1992,15 @@ export function CoachingStudio({
 
           <button
             type="button"
+            onClick={() => setShowBadgeAlbum(true)}
+            className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Award className="w-4 h-4 text-amber-600" aria-hidden="true" />
+            <span>Badge Album ({knownBadgesRef.current.length})</span>
+          </button>
+
+          <button
+            type="button"
             disabled={savingSession || (messages.length === 0 && masteryTotal === 0)}
             onClick={handleFinishAndSave}
             className={`px-4 py-2.5 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2 ${
@@ -1872,31 +2121,54 @@ export function CoachingStudio({
           </div>
 
           <div
-            role="group"
-            aria-label="Session focus mode"
-            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
+            role="tablist"
+            aria-label="Focused Coaching Stages"
+            className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl"
           >
             <button
               type="button"
-              onClick={() => setIsMasteryCheck(false)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                !isMasteryCheck
+              role="tab"
+              aria-selected={activeStudioStage === 'story'}
+              onClick={() => switchToStage('story')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                activeStudioStage === 'story'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Guided Practice
+              <span>1 · Story &amp; Concept</span>
+              {learningCompleted && (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
-              onClick={() => setIsMasteryCheck(true)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isMasteryCheck
-                  ? 'bg-indigo-600 text-white shadow-xs'
+              role="tab"
+              aria-selected={activeStudioStage === 'practice'}
+              onClick={() => switchToStage('practice')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeStudioStage === 'practice'
+                  ? 'bg-white text-sky-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Mastery Check
+              2 · Practice &amp; Voice Lab
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeStudioStage === 'quiz'}
+              onClick={() => switchToStage('quiz')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                activeStudioStage === 'quiz'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : learningCompleted
+                    ? 'text-indigo-800 hover:text-indigo-950'
+                    : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              {!learningCompleted && <Lock className="w-3 h-3" aria-hidden="true" />}
+              <span>3 · Quiz Time</span>
             </button>
           </div>
         </div>
@@ -1974,38 +2246,16 @@ export function CoachingStudio({
                 <span>Download 3 Travel Lessons</span>
               </button>
 
-              {activeCurriculumUnit.assessmentQuestions.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMasteryCheck(true);
-                      setShowMasteryQuizPanel((prev) => !prev);
-                    }}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-                      showMasteryQuizPanel
-                        ? 'bg-indigo-600 border-indigo-600 text-white'
-                        : 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {showMasteryQuizPanel
-                        ? 'Hide Timed Quiz'
-                        : `Start Timed Quiz Set (${Math.min(5, activeCurriculumUnit.assessmentQuestions.length)} Qs)`}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleLoadCuratedQuestion}
-                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Single Socratic Check ({activeCurriculumUnit.assessmentQuestions.length} pool)
-                  </button>
-                </>
+              {activeCurriculumUnit.assessmentQuestions.length > 0 && learningCompleted && (
+                <button
+                  type="button"
+                  onClick={() => handleLoadCuratedQuestion()}
+                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Single Voice Check ({activeCurriculumUnit.assessmentQuestions.length} pool)
+                </button>
               )}
-              {deskMode === 'play_desk' && (
+              {deskMode === 'play_desk' && activeStudioStage !== 'story' && (
                 <button
                   type="button"
                   onClick={() => setShowPlayTranscript((s) => !s)}
@@ -2017,7 +2267,57 @@ export function CoachingStudio({
             </div>
           </div>
         )}
+
+        {quizGateNotice && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <span className="font-medium">{quizGateNotice}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuizGateNotice(null);
+                  switchToStage('practice');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer"
+              >
+                Practice with {activeTeacher.displayName} First
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLearningCompleted(true);
+                  setQuizGateNotice(null);
+                  switchToStage('quiz', true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100/60 cursor-pointer"
+              >
+                Unlock Quiz (Parent)
+              </button>
+            </div>
+          </div>
+        )}
       </section>
+
+      {celebrationBannerMsg && (
+        <section
+          role="status"
+          className="bg-gradient-to-r from-emerald-50 via-sky-50 to-amber-50 border border-emerald-200 rounded-2xl px-5 py-3.5 flex items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3">
+            <Sparkles className="w-5 h-5 text-amber-500 shrink-0" aria-hidden="true" />
+            <span className="font-display font-bold text-sm sm:text-base text-slate-900">
+              {celebrationBannerMsg}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCelebrationBannerMsg(null)}
+            className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer shrink-0"
+          >
+            Nice!
+          </button>
+        </section>
+      )}
 
       {unlockedBadgesBanner.length > 0 && (
         <section className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2037,13 +2337,22 @@ export function CoachingStudio({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setUnlockedBadgesBanner([])}
-            className="text-xs font-semibold text-amber-900 underline cursor-pointer shrink-0 self-start sm:self-center"
-          >
-            Keep Going
-          </button>
+          <div className="flex items-center gap-3 shrink-0 self-start sm:self-center">
+            <button
+              type="button"
+              onClick={() => setShowBadgeAlbum(true)}
+              className="px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-amber-900 hover:bg-amber-100/60 cursor-pointer"
+            >
+              Open Album
+            </button>
+            <button
+              type="button"
+              onClick={() => setUnlockedBadgesBanner([])}
+              className="text-xs font-semibold text-amber-900 underline cursor-pointer"
+            >
+              Keep Going
+            </button>
+          </div>
         </section>
       )}
 
@@ -2083,12 +2392,14 @@ export function CoachingStudio({
         </section>
       )}
 
-      {/* Morphing Coaching Workspace (Play Desk / Focus Desk / Exam Desk) */}
+      {/* Morphing Coaching Workspace (One Focused Stage at a Time) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Zone: Interactive Stage (12 cols in Play Desk when parent transcript hidden, else 7 cols) */}
+        {/* Left Zone: Full-width in Stage 1 or Play Desk, 7 cols in Stage 2/3 */}
         <section
           className={`${
-            deskMode === 'play_desk' && !showPlayTranscript ? 'lg:col-span-12' : 'lg:col-span-7'
+            activeStudioStage === 'story' || (deskMode === 'play_desk' && !showPlayTranscript)
+              ? 'lg:col-span-12'
+              : 'lg:col-span-7'
           } bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 space-y-6`}
         >
           <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
@@ -2248,240 +2559,334 @@ export function CoachingStudio({
             </div>
           )}
 
-          {/* Bold Picture-Book Illustration & Write-Up OR Video Lesson */}
-          {stageViewMode === 'video' && hasVideoLesson && lessonMedia.videoScenes ? (
-            <LessonVideoPlayer
-              title={lessonMedia.videoTitle || selectedTopic}
-              scenes={lessonMedia.videoScenes}
-              coachingLanguage={coachingLanguage}
-              readingSpeed={child.readingSpeed}
-              childId={child.id}
-              childName={child.name}
-              sessionStarted={sessionStarted}
-              subject={selectedSubject}
-              topic={selectedTopic}
-              levelBand={childLevelBand}
-              coachPersona={activeTeacher.id}
-              voiceIntonation={activeIntonation.id}
-              onStartCoachPractice={handleStartLesson}
-            />
-          ) : (
-            <div className="space-y-5">
-              <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100">
-                {lessonMedia.diagramKind ? (
-                  <StemDiagramVisual kind={lessonMedia.diagramKind} />
-                ) : lessonImageFailed ? (
-                  <div className="w-full h-full bg-gradient-to-br from-sky-100 via-amber-50 to-emerald-100 flex flex-col items-center justify-center p-6 text-center">
-                    <BookOpen className="w-10 h-10 text-sky-700 mb-2" aria-hidden="true" />
-                    <div className="font-display text-2xl font-bold text-slate-900">
-                      {lessonMedia.headline}
-                    </div>
-                  </div>
-                ) : (
-                  <img
-                    src={lessonMedia.imageUrl}
-                    alt={lessonMedia.imageAlt}
-                    referrerPolicy="no-referrer"
-                    onError={() => setLessonImageFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                )}
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs font-medium text-slate-500">
-                    Picture Lesson <span aria-hidden="true">·</span> {selectedSubject}
-                    {lessonMedia.localSceneTag && (
-                      <>
-                        {' '}
-                        <span aria-hidden="true">·</span>{' '}
-                        <span className="text-emerald-700 font-semibold">
-                          {lessonMedia.localSceneTag}
-                        </span>
-                      </>
+          {/* STAGE 1: Focused Story & Concept */}
+          {activeStudioStage === 'story' && (
+            <div className="space-y-6">
+              {stageViewMode === 'video' && hasVideoLesson && lessonMedia.videoScenes ? (
+                <LessonVideoPlayer
+                  title={lessonMedia.videoTitle || selectedTopic}
+                  scenes={lessonMedia.videoScenes}
+                  coachingLanguage={coachingLanguage}
+                  readingSpeed={child.readingSpeed}
+                  childId={child.id}
+                  childName={child.name}
+                  sessionStarted={sessionStarted}
+                  subject={selectedSubject}
+                  topic={selectedTopic}
+                  levelBand={childLevelBand}
+                  coachPersona={activeTeacher.id}
+                  voiceIntonation={activeIntonation.id}
+                  onStartCoachPractice={() => switchToStage('practice')}
+                  onVideoCompleted={() => {
+                    setLearningCompleted(true);
+                    triggerCelebrationBanner(
+                      `Great watching, ${child.name}! Ready to practice with ${activeTeacher.displayName}?`,
+                      'step'
+                    );
+                  }}
+                />
+              ) : (
+                <div className="space-y-5">
+                  <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100">
+                    {lessonMedia.diagramKind ? (
+                      <StemDiagramVisual kind={lessonMedia.diagramKind} />
+                    ) : lessonImageFailed ? (
+                      <div className="w-full h-full bg-gradient-to-br from-sky-100 via-amber-50 to-emerald-100 flex flex-col items-center justify-center p-6 text-center">
+                        <BookOpen className="w-10 h-10 text-sky-700 mb-2" aria-hidden="true" />
+                        <div className="font-display text-2xl font-bold text-slate-900">
+                          {lessonMedia.headline}
+                        </div>
+                      </div>
+                    ) : (
+                      <img
+                        src={lessonMedia.imageUrl}
+                        alt={lessonMedia.imageAlt}
+                        referrerPolicy="no-referrer"
+                        onError={() => setLessonImageFailed(true)}
+                        className="w-full h-full object-cover"
+                      />
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={precachingPictureAudio}
-                      onClick={() => void handlePrecachePictureAndBilingualAudio()}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {precachingPictureAudio ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                      )}
-                      <span>Cache Story Voice</span>
-                    </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void speakMediaCueWithCache(
-                          `writeup:${lessonMedia.key}`,
-                          `${lessonMedia.headline}. ${lessonMedia.writeUp}`
-                        )
-                      }
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                      <span>Hear {activeTeacher.displayName}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {pictureCacheStatus && (
-                  <p className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
-                    {pictureCacheStatus}
-                  </p>
-                )}
-
-                <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 text-balance leading-tight">
-                  {lessonMedia.headline}
-                </h3>
-
-                <p className="text-base sm:text-lg text-slate-700 leading-relaxed">
-                  {lessonMedia.writeUp}
-                </p>
-
-                {/* Tap-to-Hear Visual Word & Sound Cues for Pre-Readers */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                  {lessonMedia.pictureCues.map((cue) => (
-                    <button
-                      key={cue.word}
-                      type="button"
-                      onClick={() =>
-                        void speakMediaCueWithCache(
-                          `cue:${lessonMedia.key}:${cue.word}`,
-                          cue.spokenText
-                        )
-                      }
-                      className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#FAFBFD] hover:bg-sky-50/70 border border-slate-200 hover:border-sky-300 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          aria-hidden="true"
-                          style={{ backgroundColor: cue.accentColor }}
-                          className="w-9 h-9 rounded-xl text-white font-display font-bold text-sm flex items-center justify-center shrink-0"
-                        >
-                          {cue.symbol}
-                        </span>
-                        <span className="font-display font-bold text-slate-900 text-sm truncate">
-                          {cue.word}
-                        </span>
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs font-medium text-slate-500">
+                        Picture Lesson <span aria-hidden="true">·</span> {selectedSubject}
+                        {lessonMedia.localSceneTag && (
+                          <>
+                            {' '}
+                            <span aria-hidden="true">·</span>{' '}
+                            <span className="text-emerald-700 font-semibold">
+                              {lessonMedia.localSceneTag}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <Volume2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                    </button>
-                  ))}
-                </div>
-
-                {/* Bilingual Audio Flashcards for Yorùbá / Igbo / Hausa Heritage Localization */}
-                {lessonMedia.bilingualCards && lessonMedia.bilingualCards.length > 0 && (
-                  <div className="pt-2 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800">
-                      <span>Bilingual Audio Cards · Tap any card to hear pronunciation</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowReadAlongModal(true)}
-                        className="text-sky-700 hover:text-sky-800 underline cursor-pointer"
-                      >
-                        Open Bilingual Read-Along Story
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {lessonMedia.bilingualCards.map((card) => (
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
-                          key={card.id}
+                          type="button"
+                          disabled={precachingPictureAudio}
+                          onClick={() => void handlePrecachePictureAndBilingualAudio()}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {precachingPictureAudio ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                          )}
+                          <span>Cache Story Voice</span>
+                        </button>
+
+                        <button
                           type="button"
                           onClick={() =>
                             void speakMediaCueWithCache(
-                              `card:${card.id}`,
-                              card.spokenPhrase
+                              `writeup:${lessonMedia.key}`,
+                              `${lessonMedia.headline}. ${lessonMedia.writeUp}`
                             )
                           }
-                          className="bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-300 rounded-2xl p-3.5 text-left space-y-1 transition-colors cursor-pointer"
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                          <span>Hear {activeTeacher.displayName}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {pictureCacheStatus && (
+                      <p className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
+                        {pictureCacheStatus}
+                      </p>
+                    )}
+
+                    <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 text-balance leading-tight">
+                      {lessonMedia.headline}
+                    </h3>
+
+                    <p className="text-base sm:text-lg text-slate-700 leading-relaxed">
+                      {lessonMedia.writeUp}
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                      {lessonMedia.pictureCues.map((cue) => (
+                        <button
+                          key={cue.word}
+                          type="button"
+                          onClick={() =>
+                            void speakMediaCueWithCache(
+                              `cue:${lessonMedia.key}:${cue.word}`,
+                              cue.spokenText
+                            )
+                          }
+                          className="min-h-[56px] px-4 py-3 rounded-2xl bg-[#FAFBFD] hover:bg-sky-50/70 border border-slate-200 hover:border-sky-300 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
                             <span
-                              className="text-sm font-display font-bold"
-                              style={{ color: card.accentColor }}
+                              aria-hidden="true"
+                              style={{ backgroundColor: cue.accentColor }}
+                              className="w-9 h-9 rounded-xl text-white font-display font-bold text-sm flex items-center justify-center shrink-0"
                             >
-                              {card.localText}
+                              {cue.symbol}
                             </span>
-                            <Volume2 className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                            <span className="font-display font-bold text-slate-900 text-sm truncate">
+                              {cue.word}
+                            </span>
                           </div>
-                          <div className="text-xs font-semibold text-slate-900">
-                            {card.englishText}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500">
-                            /{card.phoneticGuide}/
-                          </div>
-                          {card.culturalNote && (
-                            <p className="text-[11px] text-slate-600 leading-snug pt-0.5">
-                              {card.culturalNote}
-                            </p>
-                          )}
+                          <Volume2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
                         </button>
                       ))}
                     </div>
+
+                    {lessonMedia.bilingualCards && lessonMedia.bilingualCards.length > 0 && (
+                      <div className="pt-2 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800">
+                          <span>Bilingual Audio Cards · Tap any card to hear pronunciation</span>
+                          <button
+                            type="button"
+                            onClick={() => setShowReadAlongModal(true)}
+                            className="text-sky-700 hover:text-sky-800 underline cursor-pointer"
+                          >
+                            Open Bilingual Read-Along Story
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {lessonMedia.bilingualCards.map((card) => (
+                            <button
+                              key={card.id}
+                              type="button"
+                              onClick={() =>
+                                void speakMediaCueWithCache(
+                                  `card:${card.id}`,
+                                  card.spokenPhrase
+                                )
+                              }
+                              className="bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-300 rounded-2xl p-3.5 text-left space-y-1 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className="text-sm font-display font-bold"
+                                  style={{ color: card.accentColor }}
+                                >
+                                  {card.localText}
+                                </span>
+                                <Volume2 className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                              </div>
+                              <div className="text-xs font-semibold text-slate-900">
+                                {card.englishText}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                /{card.phoneticGuide}/
+                              </div>
+                              {card.culturalNote && (
+                                <p className="text-[11px] text-slate-600 leading-snug pt-0.5">
+                                  {card.culturalNote}
+                                </p>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
+              )}
+
+              <InteractiveLessonStage
+                child={child}
+                subject={selectedSubject}
+                topic={selectedTopic}
+                teacherName={activeTeacher.displayName}
+                coachingLanguage={coachingLanguage}
+                deskMode={deskMode}
+                unit={activeCurriculumUnit}
+                lessonMedia={lessonMedia}
+                learningCompleted={learningCompleted}
+                onSpeakText={(text) =>
+                  void speakMediaCueWithCache(
+                    `lesson:${selectedSubject}:${selectedTopic}:${text.slice(0, 24)}`,
+                    text
+                  )
+                }
+                onSendVoicePractice={async (spokenText) => {
+                  await runPatientTurn(spokenText, undefined, false);
+                }}
+                onLessonCompleted={() => {
+                  setLearningCompleted(true);
+                  setQuizGateNotice(null);
+                  triggerCelebrationBanner(
+                    `Nice work finishing the lesson steps, ${child.name}!`,
+                    'step'
+                  );
+                  evaluateAndGrantBadges({ completedLessonStep: true });
+                }}
+                onLaunchQuiz={
+                  activeCurriculumUnit && activeCurriculumUnit.assessmentQuestions.length > 0
+                    ? () => switchToStage('quiz', true)
+                    : undefined
+                }
+              />
+
+              <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-500">
+                  Step 1 of 3 <span aria-hidden="true">·</span> Explore the story &amp; interactive concept, then move to Voice Practice.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => switchToStage('practice')}
+                  className="min-h-[48px] px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-2xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>Next: Practice with {activeTeacher.displayName}</span>
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
               </div>
             </div>
           )}
 
-          {/* Multi-Question Timed Mastery Quiz & Score Breakdown */}
-          {showMasteryQuizPanel && activeCurriculumUnit && (
-            <MasteryQuizPanel
-              child={child}
-              unit={activeCurriculumUnit}
-              teacherName={activeTeacher.displayName}
-              deskMode={deskMode}
-              defaultTimed={deskMode === 'exam_desk' || timedCheckEnabled}
-              onSpeak={(text) => speakQuickPrompt(text)}
-              onQuestionGraded={({ receiptToken, passed, score }) => {
-                if (receiptToken) {
-                  masteryReceiptsRef.current.push(receiptToken);
-                }
-                masteryTotalRef.current += 1;
-                masteryScoreSumRef.current += score;
-                if (passed) {
-                  masteryPassedRef.current += 1;
-                }
-                sessionStarsRef.current += 1;
-                setMasteryTotal(masteryTotalRef.current);
-                setMasteryPassed(masteryPassedRef.current);
-                setSessionStars(sessionStarsRef.current);
-                setSessionStarted(true);
-                evaluateAndGrantBadges();
-              }}
-              onSaveProgressToProfile={handleFinishAndSave}
-              onPracticeWeakQuestions={(weakPrompts) => {
-                setShowMasteryQuizPanel(false);
-                void runPatientTurn(
-                  `Please help me gently practice these quiz ideas step by step: ${weakPrompts.slice(0, 2).join(' | ')}`,
-                  undefined,
-                  false
-                );
-              }}
-              onClose={() => setShowMasteryQuizPanel(false)}
+          {/* STAGE 3: Focused Quiz Time */}
+          {activeStudioStage === 'quiz' && (
+            <div className="space-y-6">
+              {showMasteryQuizPanel && activeCurriculumUnit && activeCurriculumUnit.assessmentQuestions.length > 0 ? (
+                <MasteryQuizPanel
+                  child={child}
+                  unit={activeCurriculumUnit}
+                  teacherName={activeTeacher.displayName}
+                  deskMode={deskMode}
+                  coachingLanguage={coachingLanguage}
+                  defaultTimed={deskMode === 'exam_desk' || timedCheckEnabled}
+                  onSpeak={(text) => speakQuickPrompt(text)}
+                  onQuestionGraded={({ receiptToken, passed, score }) => {
+                    if (receiptToken) {
+                      masteryReceiptsRef.current.push(receiptToken);
+                    }
+                    masteryTotalRef.current += 1;
+                    masteryScoreSumRef.current += score;
+                    if (passed) {
+                      masteryPassedRef.current += 1;
+                      triggerCelebrationBanner(
+                        `Spot on, ${child.name}! +1 Mastery star earned.`,
+                        'celebrate'
+                      );
+                    } else {
+                      playStepCompleteChime();
+                    }
+                    sessionStarsRef.current += 1;
+                    setMasteryTotal(masteryTotalRef.current);
+                    setMasteryPassed(masteryPassedRef.current);
+                    setSessionStars(sessionStarsRef.current);
+                    setSessionStarted(true);
+                    evaluateAndGrantBadges({ quizMastered: passed });
+                  }}
+                  onSaveProgressToProfile={handleFinishAndSave}
+                  onPracticeWeakQuestions={(weakPrompts) => {
+                    setShowMasteryQuizPanel(false);
+                    setIsMasteryCheck(false);
+                    setActiveStudioStage('practice');
+                    void runPatientTurn(
+                      `Please help me gently practice these quiz ideas step by step: ${weakPrompts.slice(0, 2).join(' | ')}`,
+                      undefined,
+                      false
+                    );
+                  }}
+                  onClose={() => {
+                    setShowMasteryQuizPanel(false);
+                    setActiveStudioStage('practice');
+                  }}
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600">
+                      <span className="font-semibold text-slate-900">Single Voice Mastery Check</span>{' '}
+                      <span aria-hidden="true">·</span> Answer by voice or tap a choice card below.
+                    </div>
+                    {activeCurriculumUnit && activeCurriculumUnit.assessmentQuestions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMasteryQuizPanel(true)}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Open Timed Quiz Set
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* STAGE 2: Interactive Manipulative Lab (Shown in Practice) */}
+          {activeStudioStage === 'practice' && (
+            <InteractiveStageWidget
+              subject={selectedSubject}
+              topic={selectedTopic}
+              levelBand={childLevelBand}
+              onSpeak={speakQuickPrompt}
+              onSubmitObservation={(obsText) => void handleStudentTextOrChoice(obsText)}
             />
           )}
 
-          {/* Interactive Manipulative & STEM Visual Lab */}
-          <InteractiveStageWidget
-            subject={selectedSubject}
-            topic={selectedTopic}
-            levelBand={childLevelBand}
-            onSpeak={speakQuickPrompt}
-            onSubmitObservation={(obsText) => void handleStudentTextOrChoice(obsText)}
-          />
-
           {/* Exam Desk Tools (Scratchpad, Step Hints, Essay Rubric, Timed Check Toggle) */}
-          {deskMode === 'exam_desk' && (
+          {activeStudioStage === 'practice' && deskMode === 'exam_desk' && (
             <div className="bg-[#FAFBFD] border border-slate-200 rounded-2xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800">
@@ -2590,7 +2995,8 @@ export function CoachingStudio({
             </div>
           )}
 
-          {/* Interactive Lesson Question & Tappable Answer Cards */}
+          {/* Interactive Lesson Question & Tappable Answer Cards (Stage 2, or Stage 3 Single Voice Check) */}
+          {(activeStudioStage === 'practice' || (activeStudioStage === 'quiz' && !showMasteryQuizPanel)) && (
           <div
             aria-live="polite"
             className="pt-6 border-t border-slate-100 space-y-5"
@@ -2681,8 +3087,9 @@ export function CoachingStudio({
               </div>
             )}
           </div>
+          )}
 
-          {/* Primary Voice Controls */}
+          {/* Primary Voice Controls (Stage 2 or Stage 3 Single Voice Check) */}
           {errorMsg && (
             <div
               role="status"
@@ -2692,29 +3099,56 @@ export function CoachingStudio({
             </div>
           )}
 
+          {(activeStudioStage === 'practice' || (activeStudioStage === 'quiz' && !showMasteryQuizPanel)) && (
+          <>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {!sessionStarted ? (
-              <button
-                type="button"
-                disabled={studioState === 'thinking'}
-                onClick={handleStartLesson}
-                className="min-h-[54px] px-6 py-3 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 disabled:cursor-wait text-white text-base font-semibold rounded-2xl inline-flex items-center gap-2.5 transition-colors cursor-pointer"
-              >
-                {studioState === 'thinking' ? (
-                  <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Play className="w-5 h-5" aria-hidden="true" />
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={studioState === 'thinking'}
+                  onClick={handleStartLesson}
+                  className="min-h-[54px] px-6 py-3 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 disabled:cursor-wait text-white text-base font-semibold rounded-2xl inline-flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  {studioState === 'thinking' ? (
+                    <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-5 h-5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {studioState === 'thinking'
+                      ? speechMode === 'live_conversation'
+                        ? `Connecting Live Voice for ${child.name}...`
+                        : `Starting Lesson for ${child.name}...`
+                      : speechMode === 'live_conversation'
+                        ? `Start Live Voice Lesson`
+                        : `Hear ${activeTeacher.displayName} Teach`}
+                  </span>
+                </button>
+
+                {speechMode === 'patient_turn' && (
+                  studioState === 'listening' ? (
+                    <button
+                      type="button"
+                      onClick={stopPatientRecording}
+                      className="min-h-[54px] px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-base font-semibold rounded-2xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Square className="w-5 h-5" aria-hidden="true" />
+                      <span>Done Speaking</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={studioState === 'thinking'}
+                      onClick={() => void startPatientRecording()}
+                      className="min-h-[54px] px-5 py-3 bg-white hover:bg-sky-50 border border-sky-300 text-sky-900 text-base font-semibold rounded-2xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Mic className="w-5 h-5 text-sky-600" aria-hidden="true" />
+                      <span>Talk to {activeTeacher.displayName} Now</span>
+                    </button>
+                  )
                 )}
-                <span>
-                  {studioState === 'thinking'
-                    ? speechMode === 'live_conversation'
-                      ? `Connecting Live Voice for ${child.name}...`
-                      : `Starting Lesson for ${child.name}...`
-                    : speechMode === 'live_conversation'
-                      ? `Start Live Voice with ${child.name}`
-                      : `Start Lesson for ${child.name}`}
-                </span>
-              </button>
+              </div>
             ) : speechMode === 'patient_turn' ? (
               <>
                 {deskMode === 'play_desk' ? (
@@ -2813,6 +3247,28 @@ export function CoachingStudio({
               </>
             )}
 
+            {speechMode === 'patient_turn' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoMicEnabled;
+                  setAutoMicEnabled(next);
+                  if (!next) {
+                    clearAutoMicTimer();
+                  }
+                }}
+                title="Automatically open microphone when the teacher finishes speaking"
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  autoMicEnabled
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Mic className={`w-3.5 h-3.5 ${autoMicEnabled ? 'text-emerald-600' : 'text-slate-400'}`} aria-hidden="true" />
+                <span>{autoMicEnabled ? 'Auto-Listen ON' : 'Auto-Listen OFF'}</span>
+              </button>
+            )}
+
             {sessionStarted && (
               <button
                 type="button"
@@ -2823,10 +3279,60 @@ export function CoachingStudio({
               </button>
             )}
           </div>
+
+          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => switchToStage(activeStudioStage === 'quiz' ? 'practice' : 'story')}
+              className="min-h-[44px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              <span>{activeStudioStage === 'quiz' ? 'Back to Practice' : 'Back to Story'}</span>
+            </button>
+
+            {activeStudioStage === 'practice' && (
+              <button
+                type="button"
+                onClick={() => switchToStage('quiz')}
+                className={`min-h-[44px] px-5 py-2 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  learningCompleted
+                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                    : 'bg-slate-100 border border-slate-200 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {!learningCompleted && <Lock className="w-3.5 h-3.5" aria-hidden="true" />}
+                <span>Next: Quiz Time</span>
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          </>
+          )}
+
+          {activeStudioStage === 'quiz' && showMasteryQuizPanel && (
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => switchToStage('practice')}
+                className="min-h-[44px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Back to Practice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBadgeAlbum(true)}
+                className="min-h-[44px] px-4 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Award className="w-4 h-4 text-amber-600" aria-hidden="true" />
+                <span>View Badge Album</span>
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* Right Zone: Conversation Transcript & Backup Input (hidden in Play Desk unless Parent toggles view) */}
-        {(deskMode !== 'play_desk' || showPlayTranscript) && (
+        {/* Right Zone: Conversation Transcript & Backup Input (shown in Practice & Quiz, hidden in Story and Play Desk unless Parent toggles view) */}
+        {activeStudioStage !== 'story' && (deskMode !== 'play_desk' || showPlayTranscript) && (
         <section className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-6 flex flex-col justify-between min-h-[520px] max-h-[680px]">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <h3 className="font-display text-base font-semibold text-slate-900">
@@ -2979,6 +3485,15 @@ export function CoachingStudio({
               await onFluencyComplete(child.id, wcpm, earnedBadge, accuracyPct, passageTitle);
             }
           }}
+        />
+      )}
+
+      {showBadgeAlbum && (
+        <BadgeAlbumModal
+          child={child}
+          earnedBadgeIds={knownBadgesRef.current}
+          onClose={() => setShowBadgeAlbum(false)}
+          onSpeak={(text) => speakQuickPrompt(text)}
         />
       )}
     </main>

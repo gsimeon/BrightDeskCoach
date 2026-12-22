@@ -9,7 +9,8 @@ import { attachLiveVoiceWebSocket } from './server/ws/liveBridge';
 
 dotenv.config();
 
-const PORT = 3000;
+const parsedPort = Number(process.env.PORT);
+const PORT = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
 export function createApp() {
   const app = express();

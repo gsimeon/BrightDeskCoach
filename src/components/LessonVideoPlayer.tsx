@@ -46,6 +46,7 @@ interface LessonVideoPlayerProps {
   coachPersona?: CoachPersonaId;
   voiceIntonation?: VoiceIntonation;
   onStartCoachPractice: () => void;
+  onVideoCompleted?: () => void;
 }
 
 const MOTION_ANIMATIONS: Record<SceneMotionPreset, string> = {
@@ -76,6 +77,7 @@ export function LessonVideoPlayer({
   coachPersona,
   voiceIntonation,
   onStartCoachPractice,
+  onVideoCompleted,
 }: LessonVideoPlayerProps) {
   const { persona: activeTeacher, intonation: activeIntonation } =
     getEffectiveTeacherSettings({ coachPersona, voiceIntonation });
@@ -327,6 +329,12 @@ export function LessonVideoPlayer({
       stopSpeech();
     };
   }, [sceneKey]);
+
+  useEffect(() => {
+    if (hasCompleted) {
+      onVideoCompleted?.();
+    }
+  }, [hasCompleted, onVideoCompleted]);
 
   // Trigger voice narration on scene start when actively playing
   useEffect(() => {
