@@ -3,17 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
-import { CoachingStudio } from './components/CoachingStudio';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FamilyLauncher } from './components/FamilyLauncher';
 import { OfflineBanner } from './components/OfflineBanner';
-import { ParentCorner } from './components/ParentCorner';
 import { ParentalConsentCard } from './components/ParentalConsentCard';
 import { SignInLanding } from './components/SignInLanding';
 import { AppView, StudioTopBar } from './components/StudioTopBar';
+
+const CoachingStudio = lazy(() =>
+  import('./components/CoachingStudio').then((m) => ({ default: m.CoachingStudio }))
+);
+const ParentCorner = lazy(() =>
+  import('./components/ParentCorner').then((m) => ({ default: m.ParentCorner }))
+);
 import { computeKindStreakUpdate } from './data/curriculumCatalog';
 import {
   auth,
@@ -34,6 +39,7 @@ import {
   testFirestoreConnection,
   updateChildAssignedTopics,
   updateChildFluencyProgress,
+  updateChildReminderPrefs,
   updateChildTeacherPrefs,
   updateChildTuning,
   updateFamilyCurriculumMode,
@@ -240,6 +246,25 @@ function StudioApp() {
     const cleaned = await updateChildAssignedTopics(user.uid, childId, assignedTopics);
     setChildrenList((prev) =>
       prev.map((c) => (c.id === childId ? { ...c, assignedTopics: cleaned } : c))
+    );
+  }
+
+  async function handleSaveChildReminderPrefs(
+    childId: string,
+    pref: { enabled: boolean; timeHHMM: string }
+  ) {
+    if (!user) return;
+    const saved = await updateChildReminderPrefs(user.uid, childId, pref);
+    setChildrenList((prev) =>
+      prev.map((c) =>
+        c.id === childId
+          ? {
+              ...c,
+              reminderEnabled: saved.enabled,
+              reminderTimeHHMM: saved.timeHHMM,
+            }
+          : c
+      )
     );
   }
 
@@ -467,23 +492,34 @@ function StudioApp() {
         />
       ) : activeView === 'studio' && activeChild ? (
         family.consentAccepted === true ? (
-          <CoachingStudio
-            child={activeChild}
-            labelMode={family.curriculumLabelMode}
-            curriculumFramework={family.curriculumFramework ?? 'nerdc'}
-            familyCoachPersona={family.coachPersona}
-            familyVoiceIntonation={family.voiceIntonation}
-            childSessions={sessions.filter((s) => s.childId === activeChild.id)}
-            initialLaunchTarget={launchTarget}
-            onChangeChildTeacherPrefs={handleUpdateChildTeacherPrefs}
-            onAwardBadges={handleAwardBadges}
-            onFluencyComplete={handleFluencyComplete}
-            onBackToLauncher={() => {
-              setLaunchTarget(null);
-              setActiveView('launcher');
-            }}
-            onSaveSession={handleSaveCompletedSession}
-          />
+          <Suspense
+            fallback={
+              <main className="max-w-3xl mx-auto px-6 py-24 flex flex-col items-center justify-center text-center gap-4">
+                <Loader2 className="w-8 h-8 text-sky-600 animate-spin" aria-hidden="true" />
+                <p className="text-sm font-medium text-slate-600">
+                  Opening {activeChild.name}&apos;s Coaching Desk...
+                </p>
+              </main>
+            }
+          >
+            <CoachingStudio
+              child={activeChild}
+              labelMode={family.curriculumLabelMode}
+              curriculumFramework={family.curriculumFramework ?? 'nerdc'}
+              familyCoachPersona={family.coachPersona}
+              familyVoiceIntonation={family.voiceIntonation}
+              childSessions={sessions.filter((s) => s.childId === activeChild.id)}
+              initialLaunchTarget={launchTarget}
+              onChangeChildTeacherPrefs={handleUpdateChildTeacherPrefs}
+              onAwardBadges={handleAwardBadges}
+              onFluencyComplete={handleFluencyComplete}
+              onBackToLauncher={() => {
+                setLaunchTarget(null);
+                setActiveView('launcher');
+              }}
+              onSaveSession={handleSaveCompletedSession}
+            />
+          </Suspense>
         ) : (
           <ParentalConsentCard
             child={activeChild}
@@ -493,19 +529,31 @@ function StudioApp() {
           />
         )
       ) : activeView === 'parent' ? (
-        <ParentCorner
-          family={family}
-          childrenList={childrenList}
-          sessions={sessions}
-          onSaveFamilyPrefs={handleSaveFamilyPrefs}
-          onSaveChildTuning={handleSaveChildTuning}
-          onAssignChildTopics={handleAssignChildTopics}
-          onAcceptConsent={handleAcceptConsent}
-          onWithdrawConsent={handleWithdrawConsent}
-          onSaveParentPinHash={handleSaveParentPinHash}
-          onClearChildHistory={handleClearChildHistory}
-          onDeleteChildProfile={handleDeleteChildProfile}
-        />
+        <Suspense
+          fallback={
+            <main className="max-w-3xl mx-auto px-6 py-24 flex flex-col items-center justify-center text-center gap-4">
+              <Loader2 className="w-8 h-8 text-sky-600 animate-spin" aria-hidden="true" />
+              <p className="text-sm font-medium text-slate-600">
+                Loading Parent Corner &amp; Tuning...
+              </p>
+            </main>
+          }
+        >
+          <ParentCorner
+            family={family}
+            childrenList={childrenList}
+            sessions={sessions}
+            onSaveFamilyPrefs={handleSaveFamilyPrefs}
+            onSaveChildTuning={handleSaveChildTuning}
+            onAssignChildTopics={handleAssignChildTopics}
+            onSaveChildReminderPrefs={handleSaveChildReminderPrefs}
+            onAcceptConsent={handleAcceptConsent}
+            onWithdrawConsent={handleWithdrawConsent}
+            onSaveParentPinHash={handleSaveParentPinHash}
+            onClearChildHistory={handleClearChildHistory}
+            onDeleteChildProfile={handleDeleteChildProfile}
+          />
+        </Suspense>
       ) : (
         <FamilyLauncher
           familyName={family.displayName}

@@ -1,5 +1,6 @@
 import { Award, CheckCircle2, Lock, Sparkles, Star, Volume2, X } from 'lucide-react';
 import { BADGE_CATALOG } from '../data/badges';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { ChildProfile } from '../types';
 
 interface BadgeAlbumModalProps {
@@ -29,6 +30,7 @@ export function BadgeAlbumModal({
   onSpeak,
   onClose,
 }: BadgeAlbumModalProps) {
+  const { handleBackdropClick } = useAccessibleDialog({ onClose });
   const earnedSet = new Set(earnedBadgeIds ?? child.earnedBadges ?? []);
   const earnedCount = BADGE_CATALOG.filter((b) => earnedSet.has(b.id)).length;
   const pct = Math.round((earnedCount / Math.max(1, BADGE_CATALOG.length)) * 100);
@@ -38,6 +40,7 @@ export function BadgeAlbumModal({
       role="dialog"
       aria-modal="true"
       aria-label={`${child.name}'s Collectible Badge Album`}
+      onClick={handleBackdropClick}
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div className="bg-white border border-slate-200 rounded-3xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-xl">

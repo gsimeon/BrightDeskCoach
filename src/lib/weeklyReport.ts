@@ -95,6 +95,20 @@ export function saveChildReminderPref(childId: string, pref: ChildReminderPref):
   }
 }
 
+export function resolveChildReminderPref(
+  child: Pick<ChildProfile, 'id' | 'reminderEnabled' | 'reminderTimeHHMM'>
+): ChildReminderPref {
+  const local = loadChildReminderPref(child.id);
+  return {
+    enabled: typeof child.reminderEnabled === 'boolean' ? child.reminderEnabled : local.enabled,
+    timeHHMM:
+      typeof child.reminderTimeHHMM === 'string' &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(child.reminderTimeHHMM)
+        ? child.reminderTimeHHMM
+        : local.timeHHMM,
+  };
+}
+
 export function buildWeeklyParentReport(
   child: ChildProfile,
   allSessions: CoachingSession[],

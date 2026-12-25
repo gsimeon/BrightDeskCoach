@@ -67,10 +67,18 @@ export interface FinalizedSessionMastery {
   masteryAttestation?: string;
 }
 
+let warnedEphemeralSecret = false;
+
 function getSigningSecret(): string | Buffer {
   const configured = (process.env.ASSESSMENT_SIGNING_SECRET ?? '').trim();
   if (configured.length >= 16) {
     return configured;
+  }
+  if (process.env.NODE_ENV === 'production' && !warnedEphemeralSecret) {
+    warnedEphemeralSecret = true;
+    console.warn(
+      '[assessmentService] ASSESSMENT_SIGNING_SECRET is not set (min 16 chars). Using an ephemeral per-boot secret; signed mastery receipts will invalidate across restarts or replicas.'
+    );
   }
   return EPHEMERAL_FALLBACK_SECRET;
 }

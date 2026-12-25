@@ -80,6 +80,8 @@ export interface ChildProfile {
   lastPracticeDateIso?: string;
   recentFluencyWcpm?: number;
   recentFluencyHistory?: FluencyHistoryEntry[];
+  reminderEnabled?: boolean;
+  reminderTimeHHMM?: string;
   sortOrder: number;
   createdAt?: unknown;
   updatedAt?: unknown;

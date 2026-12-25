@@ -20,6 +20,7 @@ import {
 } from '../lib/audioCache';
 import { blobToBase64, WavAudioPlayer } from '../lib/audioEngine';
 import { getAuthIdToken } from '../lib/firebase';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import {
   ChildProfile,
   CoachPersonaId,
@@ -88,6 +89,7 @@ export function ReadAlongCoach({
   onSpeakWord,
   onFluencyComplete,
 }: ReadAlongCoachProps) {
+  const { handleBackdropClick } = useAccessibleDialog({ onClose });
   const [categoryFilter, setCategoryFilter] = useState<'all' | ReadAlongCategory>('all');
   const [selectedPassageId, setSelectedPassageId] = useState(
     READ_ALONG_PASSAGES.find((p) => p.levelBand === 'primary')?.id ?? READ_ALONG_PASSAGES[0].id
@@ -454,6 +456,7 @@ export function ReadAlongCoach({
       role="dialog"
       aria-modal="true"
       aria-labelledby="read-along-title"
+      onClick={handleBackdropClick}
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div className="bg-white border border-slate-200 rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-5">

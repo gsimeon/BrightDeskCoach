@@ -78,6 +78,37 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/src/assets/') ||
+                /^\/pwa-.*\.png$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'brightdesk-lesson-assets-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ request, url }) =>
+                request.destination === 'image' && url.protocol === 'https:',
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'brightdesk-external-images-cache',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

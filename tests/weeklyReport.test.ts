@@ -4,6 +4,7 @@ import {
   buildStudyReminderIcs,
   buildWeeklyParentReport,
   formatWeeklyReportText,
+  resolveChildReminderPref,
 } from '../src/lib/weeklyReport';
 import { ChildProfile, CoachingSession } from '../src/types';
 
@@ -108,4 +109,21 @@ test('buildStudyReminderIcs generates valid recurring iCalendar reminder', () =>
   assert.match(ics, /SUMMARY:BrightDesk Study Time with Chidi/);
   assert.match(ics, /T171500/);
   assert.match(ics, /END:VCALENDAR/);
+});
+
+test('resolveChildReminderPref prefers Firestore profile fields over defaults', () => {
+  const fromCloud = resolveChildReminderPref({
+    ...BASE_CHILD,
+    reminderEnabled: false,
+    reminderTimeHHMM: '18:45',
+  });
+  assert.deepEqual(fromCloud, { enabled: false, timeHHMM: '18:45' });
+
+  const fallback = resolveChildReminderPref({
+    ...BASE_CHILD,
+    reminderEnabled: undefined,
+    reminderTimeHHMM: 'invalid',
+  });
+  assert.equal(fallback.enabled, true);
+  assert.match(fallback.timeHHMM, /^([01]\d|2[0-3]):[0-5]\d$/);
 });

@@ -373,6 +373,13 @@ export async function ensureFamilyAndStarterChildren(
         ...(typeof raw.recentFluencyWcpm === 'number' && Number.isFinite(raw.recentFluencyWcpm)
           ? { recentFluencyWcpm: raw.recentFluencyWcpm }
           : {}),
+        ...(typeof raw.reminderEnabled === 'boolean'
+          ? { reminderEnabled: raw.reminderEnabled }
+          : {}),
+        ...(typeof raw.reminderTimeHHMM === 'string' &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.reminderTimeHHMM)
+          ? { reminderTimeHHMM: raw.reminderTimeHHMM }
+          : {}),
         ...(Array.isArray(raw.recentFluencyHistory)
           ? {
               recentFluencyHistory: raw.recentFluencyHistory
@@ -941,6 +948,30 @@ export async function updateChildAssignedTopics(
       updatedAt: serverTimestamp(),
     });
     return cleanTopics;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateChildReminderPrefs(
+  uid: string,
+  childId: string,
+  pref: { enabled: boolean; timeHHMM: string }
+): Promise<{ enabled: boolean; timeHHMM: string }> {
+  const cleanChildId = sanitizeId(childId);
+  const path = `families/${uid}/children/${cleanChildId}`;
+  const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(pref.timeHHMM)
+    ? pref.timeHHMM
+    : '16:30';
+  const cleanEnabled = Boolean(pref.enabled);
+
+  try {
+    await updateDoc(doc(db, 'families', uid, 'children', cleanChildId), {
+      reminderEnabled: cleanEnabled,
+      reminderTimeHHMM: cleanTime,
+      updatedAt: serverTimestamp(),
+    });
+    return { enabled: cleanEnabled, timeHHMM: cleanTime };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

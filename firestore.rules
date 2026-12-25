@@ -137,6 +137,8 @@ service cloud.firestore {
           'lastPracticeDateIso',
           'recentFluencyWcpm',
           'recentFluencyHistory',
+          'reminderEnabled',
+          'reminderTimeHHMM',
           'sortOrder',
           'createdAt',
           'updatedAt'
@@ -187,6 +189,8 @@ service cloud.firestore {
             && data.recentFluencyHistory[0].recordedAtIso is string && data.recentFluencyHistory[0].recordedAtIso.size() <= 40
           ))
         ))
+        && (!('reminderEnabled' in data) || data.reminderEnabled is bool)
+        && (!('reminderTimeHHMM' in data) || (data.reminderTimeHHMM is string && data.reminderTimeHHMM.size() == 5 && data.reminderTimeHHMM.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')))
         && data.parentGuidanceNote is string && data.parentGuidanceNote.size() <= 500
         && data.lastTopicSummary is string && data.lastTopicSummary.size() <= 400
         && data.starsEarned is int && data.starsEarned >= 0 && data.starsEarned <= 100000
@@ -397,6 +401,11 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'recentFluencyWcpm',
               'earnedBadges',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'reminderEnabled',
+              'reminderTimeHHMM',
               'updatedAt'
             ])
           );

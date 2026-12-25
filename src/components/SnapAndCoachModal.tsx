@@ -1,6 +1,7 @@
 import { ChangeEvent, useState } from 'react';
 import { Camera, CheckCircle2, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import { getAuthIdToken } from '../lib/firebase';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import {
   ChildProfile,
   CoachingLanguage,
@@ -65,6 +66,7 @@ export function SnapAndCoachModal({
   onClose,
   onApplyScanToStudio,
 }: SnapAndCoachModalProps) {
+  const { handleBackdropClick } = useAccessibleDialog({ onClose });
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imagePayload, setImagePayload] = useState<{ base64: string; mimeType: string } | null>(
     null
@@ -131,6 +133,7 @@ export function SnapAndCoachModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="snap-coach-title"
+      onClick={handleBackdropClick}
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div className="bg-white border border-slate-200 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-5">

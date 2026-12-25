@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import { AuthenticatedRequest } from '../server/auth';
 import { TutorProviderBundle } from '../server/providers/types';
 import { createTutorRouter } from '../server/routes/tutorRoutes';
 import {
   checkAndRecordDailyUsage,
+  flushUsageStoreNowForTest,
   getDailyUsageSnapshot,
   resetUsageBucketsForTest,
 } from '../server/usageMonitor';
@@ -142,5 +146,33 @@ test('tutorRoutes GET /usage and POST /turn return 429 when DAILY_TUTOR_QUOTA_PE
     resetUsageBucketsForTest();
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('usageMonitor persists and reloads daily usage counts when USAGE_STORE_PATH is configured', () => {
+  const prevStore = process.env.USAGE_STORE_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brightdesk-usage-'));
+  const storePath = path.join(tmpDir, 'usage-store.json');
+  process.env.USAGE_STORE_PATH = storePath;
+
+  try {
+    resetUsageBucketsForTest();
+    checkAndRecordDailyUsage('parent-persist', 'text_turn', 50);
+    checkAndRecordDailyUsage('parent-persist', 'transcription', 50);
+    flushUsageStoreNowForTest();
+
+    assert.equal(fs.existsSync(storePath), true);
+
+    // Clear in-memory cache to simulate process restart
+    resetUsageBucketsForTest();
+    const reloaded = getDailyUsageSnapshot('parent-persist');
+    assert.equal(reloaded.requestsUsed, 2);
+    assert.equal(reloaded.textTurns, 1);
+    assert.equal(reloaded.transcriptions, 1);
+  } finally {
+    if (prevStore === undefined) delete process.env.USAGE_STORE_PATH;
+    else process.env.USAGE_STORE_PATH = prevStore;
+    resetUsageBucketsForTest();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

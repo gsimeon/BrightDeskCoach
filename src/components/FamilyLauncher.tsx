@@ -34,7 +34,7 @@ import {
 import { pickBrowserVoiceForTeacher } from '../lib/audioEngine';
 import { CreateChildInput } from '../lib/firebase';
 import { downloadThreeLessonsOffline } from '../lib/offlinePacks';
-import { buildWeeklyParentReport, loadChildReminderPref } from '../lib/weeklyReport';
+import { buildWeeklyParentReport, resolveChildReminderPref } from '../lib/weeklyReport';
 import {
   ChildProfile,
   CoachingSession,
@@ -688,7 +688,7 @@ export function FamilyLauncher({
               const isPatientMode = child.speechMode === 'patient_turn';
               const tier = computeThreeTierProgress(child, sessions);
               const questSteps = buildDailyQuestForChild(child, sessions);
-              const reminderPref = loadChildReminderPref(child.id);
+              const reminderPref = resolveChildReminderPref(child);
               const weeklyReport = reminderPref.enabled
                 ? buildWeeklyParentReport(child, sessions)
                 : null;

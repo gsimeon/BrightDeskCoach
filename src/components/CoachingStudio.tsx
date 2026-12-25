@@ -217,6 +217,42 @@ export function CoachingStudio({
   const [autoMicEnabled, setAutoMicEnabled] = useState<boolean>(
     () => normalizeSpeechMode(child.speechMode) === 'patient_turn'
   );
+  const [autoStopOnPause, setAutoStopOnPause] = useState<boolean>(false);
+  const [micLevel, setMicLevel] = useState<number>(0);
+  const [knownBadgeIds, setKnownBadgeIds] = useState<string[]>(() => child.earnedBadges ?? []);
+  const [resumePoint, setResumePoint] = useState<{
+    subject: string;
+    topic: string;
+    stage: 'story' | 'practice' | 'quiz';
+    savedAtIso: string;
+  } | null>(() => {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return null;
+      const raw = window.localStorage.getItem(`brightdesk_resume_v1_${child.id}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        subject?: string;
+        topic?: string;
+        stage?: 'story' | 'practice' | 'quiz';
+        savedAtIso?: string;
+      };
+      if (
+        parsed?.subject &&
+        parsed?.topic &&
+        (parsed.stage === 'story' || parsed.stage === 'practice' || parsed.stage === 'quiz')
+      ) {
+        return {
+          subject: parsed.subject,
+          topic: parsed.topic,
+          stage: parsed.stage,
+          savedAtIso: parsed.savedAtIso ?? new Date().toISOString(),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
   const [celebrationBannerMsg, setCelebrationBannerMsg] = useState<string | null>(null);
   const [learningCompleted, setLearningCompleted] = useState(false);
   const [quizGateNotice, setQuizGateNotice] = useState<string | null>(null);
@@ -284,7 +320,9 @@ export function CoachingStudio({
   const micStreamRef = useRef<MediaStream | null>(null);
   const liveWsRef = useRef<WebSocket | null>(null);
   const liveInputCtxRef = useRef<AudioContext | null>(null);
-  const liveProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const liveProcessorRef = useRef<AudioNode | null>(null);
+  const micAnalyserCtxRef = useRef<AudioContext | null>(null);
+  const micMeterRafRef = useRef<number | null>(null);
   const micMutedRef = useRef(false);
   const liveCoachBufferRef = useRef('');
   const liveChildBufferRef = useRef('');
@@ -316,15 +354,57 @@ export function CoachingStudio({
   const autoMicTimerRef = useRef<number | null>(null);
   const celebrationTimerRef = useRef<number | null>(null);
 
+  const showSnapModalRef = useRef(showSnapModal);
+  const showReadAlongModalRef = useRef(showReadAlongModal);
+  const showBadgeAlbumRef = useRef(showBadgeAlbum);
+  const autoStopOnPauseRef = useRef(autoStopOnPause);
+  const pauseToleranceMsRef = useRef(child.pauseToleranceMs ?? 2800);
+
   useEffect(() => {
     micMutedRef.current = micMuted;
   }, [micMuted]);
 
   useEffect(() => {
-    knownBadgesRef.current = Array.from(
+    const merged = Array.from(
       new Set([...(child.earnedBadges ?? []), ...knownBadgesRef.current])
     );
+    knownBadgesRef.current = merged;
+    setKnownBadgeIds(merged);
   }, [child.earnedBadges]);
+
+  useEffect(() => {
+    showSnapModalRef.current = showSnapModal;
+    showReadAlongModalRef.current = showReadAlongModal;
+    showBadgeAlbumRef.current = showBadgeAlbum;
+  }, [showSnapModal, showReadAlongModal, showBadgeAlbum]);
+
+  useEffect(() => {
+    autoStopOnPauseRef.current = autoStopOnPause;
+  }, [autoStopOnPause]);
+
+  useEffect(() => {
+    pauseToleranceMsRef.current = child.pauseToleranceMs ?? 2800;
+  }, [child.pauseToleranceMs]);
+
+  useEffect(() => {
+    if (!sessionStarted && activeStudioStage === 'story') return;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const nextResume = {
+          subject: selectedSubject,
+          topic: selectedTopic,
+          stage: activeStudioStage,
+          savedAtIso: new Date().toISOString(),
+        };
+        window.localStorage.setItem(
+          `brightdesk_resume_v1_${child.id}`,
+          JSON.stringify(nextResume)
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [child.id, selectedSubject, selectedTopic, activeStudioStage, sessionStarted]);
 
   useEffect(() => {
     selectedSubjectRef.current = selectedSubject;
@@ -410,7 +490,40 @@ export function CoachingStudio({
     setLiveChildCaption('');
     setStreamingCoachReply('');
     setUnlockedBadgesBanner([]);
-    knownBadgesRef.current = child.earnedBadges ?? [];
+    const nextBadges = child.earnedBadges ?? [];
+    knownBadgesRef.current = nextBadges;
+    setKnownBadgeIds(nextBadges);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem(`brightdesk_resume_v1_${child.id}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            subject?: string;
+            topic?: string;
+            stage?: 'story' | 'practice' | 'quiz';
+            savedAtIso?: string;
+          };
+          if (
+            parsed?.subject &&
+            parsed?.topic &&
+            (parsed.stage === 'story' || parsed.stage === 'practice' || parsed.stage === 'quiz')
+          ) {
+            setResumePoint({
+              subject: parsed.subject,
+              topic: parsed.topic,
+              stage: parsed.stage,
+              savedAtIso: parsed.savedAtIso ?? new Date().toISOString(),
+            });
+          } else {
+            setResumePoint(null);
+          }
+        } else {
+          setResumePoint(null);
+        }
+      }
+    } catch {
+      setResumePoint(null);
+    }
     sessionStarsRef.current = 0;
     masteryPassedRef.current = 0;
     masteryTotalRef.current = 0;
@@ -522,6 +635,7 @@ export function CoachingStudio({
         new Set([...knownBadgesRef.current, ...newlyAwarded.map((b) => b.id)])
       );
       knownBadgesRef.current = merged;
+      setKnownBadgeIds(merged);
       setUnlockedBadgesBanner((prev) => {
         const seen = new Set(prev.map((b) => b.id));
         const next = [...prev];
@@ -628,9 +742,9 @@ export function CoachingStudio({
       !autoMicEnabledRef.current ||
       speechModeRef.current !== 'patient_turn' ||
       activeStudioStageRef.current !== 'practice' ||
-      showSnapModal ||
-      showReadAlongModal ||
-      showBadgeAlbum
+      showSnapModalRef.current ||
+      showReadAlongModalRef.current ||
+      showBadgeAlbumRef.current
     ) {
       return;
     }
@@ -646,11 +760,26 @@ export function CoachingStudio({
         autoMicEnabledRef.current &&
         speechModeRef.current === 'patient_turn' &&
         activeStudioStageRef.current === 'practice' &&
+        !showSnapModalRef.current &&
+        !showReadAlongModalRef.current &&
+        !showBadgeAlbumRef.current &&
         (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive')
       ) {
         void startPatientRecording();
       }
     }, 380);
+  }
+
+  function stopMicMeter() {
+    if (micMeterRafRef.current !== null) {
+      cancelAnimationFrame(micMeterRafRef.current);
+      micMeterRafRef.current = null;
+    }
+    if (micAnalyserCtxRef.current && micAnalyserCtxRef.current.state !== 'closed') {
+      void micAnalyserCtxRef.current.close().catch(() => {});
+      micAnalyserCtxRef.current = null;
+    }
+    setMicLevel(0);
   }
 
   function cleanupAllAudioAndSocket() {
@@ -685,6 +814,7 @@ export function CoachingStudio({
       }
     }
     mediaRecorderRef.current = null;
+    stopMicMeter();
 
     if (liveProcessorRef.current) {
       try {
@@ -1072,6 +1202,7 @@ export function CoachingStudio({
       };
 
       recorder.onstop = async () => {
+        stopMicMeter();
         for (const track of stream.getTracks()) {
           track.stop();
         }
@@ -1141,7 +1272,58 @@ export function CoachingStudio({
       mediaRecorderRef.current = recorder;
       recorder.start();
       setStudioState('listening');
+
+      // Live microphone volume meter & optional pause-respecting Auto-Stop
+      try {
+        const meterCtx = new AudioContext();
+        micAnalyserCtxRef.current = meterCtx;
+        const meterSource = meterCtx.createMediaStreamSource(stream);
+        const analyser = meterCtx.createAnalyser();
+        analyser.fftSize = 256;
+        meterSource.connect(analyser);
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        let speechDetected = false;
+        let silenceStartedAt: number | null = null;
+        const speechThreshold = 14;
+
+        const tickMeter = () => {
+          if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== 'recording') {
+            stopMicMeter();
+            return;
+          }
+          analyser.getByteTimeDomainData(bins);
+          let sumSq = 0;
+          for (let i = 0; i < bins.length; i++) {
+            const centered = (bins[i] - 128) / 128;
+            sumSq += centered * centered;
+          }
+          const rms = Math.sqrt(sumSq / bins.length);
+          const level = Math.min(100, Math.round(rms * 380));
+          setMicLevel(level);
+
+          if (autoStopOnPauseRef.current) {
+            if (level >= speechThreshold) {
+              speechDetected = true;
+              silenceStartedAt = null;
+            } else if (speechDetected) {
+              const now = performance.now();
+              if (silenceStartedAt === null) {
+                silenceStartedAt = now;
+              } else if (now - silenceStartedAt >= pauseToleranceMsRef.current) {
+                stopPatientRecording();
+                return;
+              }
+            }
+          }
+
+          micMeterRafRef.current = requestAnimationFrame(tickMeter);
+        };
+        micMeterRafRef.current = requestAnimationFrame(tickMeter);
+      } catch {
+        // Ignore AudioContext availability issues; recording still works
+      }
     } catch {
+      stopMicMeter();
       setStudioState('idle');
       setErrorMsg(
         'Microphone access was blocked. Allow microphone permission or tap/type an answer below.'
@@ -1188,19 +1370,40 @@ export function CoachingStudio({
         });
       }
       const source = inputCtx.createMediaStreamSource(stream);
-      const processor = inputCtx.createScriptProcessor(2048, 1, 1);
-      liveProcessorRef.current = processor;
+      let captureAttached = false;
+      if (inputCtx.audioWorklet) {
+        try {
+          await inputCtx.audioWorklet.addModule('/pcm-capture-processor.js');
+          const workletNode = new AudioWorkletNode(inputCtx, 'pcm-capture-processor');
+          workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
+            if (micMutedRef.current) return;
+            if (liveWsRef.current?.readyState !== WebSocket.OPEN) return;
+            const floatData = event.data;
+            if (!floatData || floatData.length === 0) return;
+            const base64 = float32ToBase64Pcm16(floatData);
+            liveWsRef.current.send(JSON.stringify({ type: 'audio', data: base64 }));
+          };
+          source.connect(workletNode);
+          liveProcessorRef.current = workletNode;
+          captureAttached = true;
+        } catch {
+          // Fall back to ScriptProcessorNode below if AudioWorklet cannot load
+        }
+      }
 
-      source.connect(processor);
-      processor.connect(inputCtx.destination);
-
-      processor.onaudioprocess = (e) => {
-        if (micMutedRef.current) return;
-        if (liveWsRef.current?.readyState !== WebSocket.OPEN) return;
-        const floatData = e.inputBuffer.getChannelData(0);
-        const base64 = float32ToBase64Pcm16(floatData);
-        liveWsRef.current.send(JSON.stringify({ type: 'audio', data: base64 }));
-      };
+      if (!captureAttached) {
+        const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+        liveProcessorRef.current = processor;
+        source.connect(processor);
+        processor.connect(inputCtx.destination);
+        processor.onaudioprocess = (e) => {
+          if (micMutedRef.current) return;
+          if (liveWsRef.current?.readyState !== WebSocket.OPEN) return;
+          const floatData = e.inputBuffer.getChannelData(0);
+          const base64 = float32ToBase64Pcm16(floatData);
+          liveWsRef.current.send(JSON.stringify({ type: 'audio', data: base64 }));
+        };
+      }
 
       let receivedReady = false;
       let receivedWsError = false;
@@ -1996,7 +2199,7 @@ export function CoachingStudio({
             className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Award className="w-4 h-4 text-amber-600" aria-hidden="true" />
-            <span>Badge Album ({knownBadgesRef.current.length})</span>
+            <span>Badge Album ({knownBadgeIds.length})</span>
           </button>
 
           <button
@@ -2087,6 +2290,54 @@ export function CoachingStudio({
             </form>
           </div>
         </div>
+
+        {resumePoint &&
+          !sessionStarted &&
+          (resumePoint.topic !== selectedTopic || resumePoint.stage !== activeStudioStage) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-sky-50/70 border border-sky-200 rounded-xl px-3.5 py-2 text-xs">
+              <span className="text-sky-900 font-medium">
+                Last time, {child.name} left off on{' '}
+                <strong className="font-semibold">{resumePoint.topic}</strong> (
+                {resumePoint.stage === 'quiz'
+                  ? 'Quiz'
+                  : resumePoint.stage === 'practice'
+                    ? 'Practice'
+                    : 'Story'}
+                ).
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubject(resumePoint.subject);
+                    setSelectedTopic(resumePoint.topic);
+                    if (resumePoint.stage === 'quiz') {
+                      setLearningCompleted(true);
+                    }
+                    setActiveStudioStage(resumePoint.stage);
+                    setResumePoint(null);
+                  }}
+                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  Resume
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResumePoint(null);
+                    try {
+                      window.localStorage.removeItem(`brightdesk_resume_v1_${child.id}`);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="text-sky-800 hover:underline font-medium cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
@@ -3203,6 +3454,34 @@ export function CoachingStudio({
                     <span>Read Aloud Again</span>
                   </button>
                 )}
+
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer px-2 py-1">
+                  <input
+                    type="checkbox"
+                    checked={autoStopOnPause}
+                    onChange={(e) => setAutoStopOnPause(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-600"
+                  />
+                  <span>
+                    Auto-stop after {((child.pauseToleranceMs ?? 2800) / 1000).toFixed(1)}s pause
+                  </span>
+                </label>
+
+                {studioState === 'listening' && (
+                  <div
+                    className="w-full max-w-xs flex items-center gap-2.5 text-[11px] font-medium text-emerald-800"
+                    aria-label="Live microphone input level"
+                  >
+                    <Mic className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                    <div className="flex-1 h-2 bg-emerald-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-75"
+                        style={{ width: `${Math.max(4, micLevel)}%` }}
+                      />
+                    </div>
+                    <span className="font-mono-num w-8 text-right">{micLevel}%</span>
+                  </div>
+                )}
               </>
             ) : (
               <>
@@ -3491,7 +3770,7 @@ export function CoachingStudio({
       {showBadgeAlbum && (
         <BadgeAlbumModal
           child={child}
-          earnedBadgeIds={knownBadgesRef.current}
+          earnedBadgeIds={knownBadgeIds}
           onClose={() => setShowBadgeAlbum(false)}
           onSpeak={(text) => speakQuickPrompt(text)}
         />

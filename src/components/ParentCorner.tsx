@@ -11,6 +11,7 @@ import {
   Lock,
   Printer,
   Save,
+  Share2,
   ShieldCheck,
   Sparkles,
   Star,
@@ -49,7 +50,7 @@ import {
   buildWeeklyParentReport,
   ChildReminderPref,
   formatWeeklyReportText,
-  loadChildReminderPref,
+  resolveChildReminderPref,
   saveChildReminderPref,
 } from '../lib/weeklyReport';
 import {
@@ -67,6 +68,7 @@ import {
 import { BadgeAlbumModal } from './BadgeAlbumModal';
 import { ChildAvatar } from './ChildAvatar';
 import { ChildProgressChart } from './ChildProgressChart';
+import { OfflinePackManager } from './OfflinePackManager';
 
 interface ParentCornerProps {
   family: FamilyProfile;
@@ -81,6 +83,10 @@ interface ParentCornerProps {
   ) => Promise<void>;
   onSaveChildTuning: (updatedChild: ChildProfile) => Promise<void>;
   onAssignChildTopics?: (childId: string, assignedTopics: string[]) => Promise<void>;
+  onSaveChildReminderPrefs?: (
+    childId: string,
+    pref: { enabled: boolean; timeHHMM: string }
+  ) => Promise<void>;
   onAcceptConsent: () => Promise<void>;
   onWithdrawConsent: () => Promise<void>;
   onSaveParentPinHash: (pinHash: string) => Promise<void>;
@@ -98,6 +104,7 @@ export function ParentCorner({
   onSaveFamilyPrefs,
   onSaveChildTuning,
   onAssignChildTopics,
+  onSaveChildReminderPrefs,
   onAcceptConsent,
   onWithdrawConsent,
   onSaveParentPinHash,
@@ -155,9 +162,11 @@ export function ParentCorner({
   const [savingChild, setSavingChild] = useState(false);
   const [childSavedFlag, setChildSavedFlag] = useState(false);
   const [copiedReportChildId, setCopiedReportChildId] = useState<string | null>(null);
+  const [fallbackBriefText, setFallbackBriefText] = useState<string | null>(null);
+  const [offlinePackRefreshKey, setOfflinePackRefreshKey] = useState(0);
   const [showBadgeAlbumModal, setShowBadgeAlbumModal] = useState(false);
   const [reminderPref, setReminderPref] = useState<ChildReminderPref>(() =>
-    activeChild ? loadChildReminderPref(activeChild.id) : { enabled: true, timeHHMM: '16:30' }
+    activeChild ? resolveChildReminderPref(activeChild) : { enabled: true, timeHHMM: '16:30' }
   );
 
   function selectChildTab(child: ChildProfile) {
@@ -165,7 +174,8 @@ export function ParentCorner({
     setChildDraft({ ...child });
     setChildSavedFlag(false);
     setCopiedReportChildId(null);
-    setReminderPref(loadChildReminderPref(child.id));
+    setFallbackBriefText(null);
+    setReminderPref(resolveChildReminderPref(child));
     setConfirmClearChildId(null);
     setConfirmDeleteChildId(null);
   }
@@ -1018,13 +1028,35 @@ export function ParentCorner({
                 try {
                   if (navigator.clipboard?.writeText) {
                     await navigator.clipboard.writeText(brief);
+                    setFallbackBriefText(null);
+                    setCopiedReportChildId(activeChild.id);
+                    window.setTimeout(() => setCopiedReportChildId(null), 2600);
+                    return;
                   }
-                  setCopiedReportChildId(activeChild.id);
-                  window.setTimeout(() => setCopiedReportChildId(null), 2600);
                 } catch {
-                  // ignore clipboard failure
+                  // Fall through to selectable text fallback below
                 }
+                setFallbackBriefText(brief);
               };
+
+              const handleShareWeeklyBrief = async () => {
+                const brief = formatWeeklyReportText(activeChild, report, family.displayName);
+                if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                  try {
+                    await navigator.share({
+                      title: `${activeChild.name}'s BrightDesk Weekly Report`,
+                      text: brief,
+                    });
+                    return;
+                  } catch {
+                    // User dismissed or share unavailable; fall back to copy
+                  }
+                }
+                await handleCopyWeeklyBrief();
+              };
+
+              const canNativeShare =
+                typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
               const handleDownloadIcs = () => {
                 const ics = buildStudyReminderIcs(activeChild, reminderPref.timeHHMM);
@@ -1098,6 +1130,17 @@ export function ParentCorner({
                           </span>
                         </button>
 
+                        {canNativeShare && (
+                          <button
+                            type="button"
+                            onClick={() => void handleShareWeeklyBrief()}
+                            className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                            <span>Share</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={downloadingTravelPack}
@@ -1105,6 +1148,7 @@ export function ParentCorner({
                             setDownloadingTravelPack(true);
                             try {
                               const res = await downloadThreeLessonsOffline(activeChild, sessions);
+                              setOfflinePackRefreshKey((k) => k + 1);
                               setTravelPackNote(
                                 `Downloaded ${res.savedUnits.length} lessons and ${res.cachedAssetCount} visual assets for ${activeChild.name}'s offline travel.`
                               );
@@ -1208,6 +1252,7 @@ export function ParentCorner({
                                 const next = { ...reminderPref, enabled: e.target.checked };
                                 setReminderPref(next);
                                 saveChildReminderPref(activeChild.id, next);
+                                void onSaveChildReminderPrefs?.(activeChild.id, next);
                               }}
                               className="rounded border-slate-300 text-sky-600"
                             />
@@ -1222,6 +1267,7 @@ export function ParentCorner({
                               const next = { ...reminderPref, timeHHMM: e.target.value || '16:30' };
                               setReminderPref(next);
                               saveChildReminderPref(activeChild.id, next);
+                              void onSaveChildReminderPrefs?.(activeChild.id, next);
                             }}
                             className="min-h-[36px] px-2.5 py-1 bg-[#FAFBFD] border border-slate-200 rounded-xl text-xs font-mono-num text-slate-800"
                           />
@@ -1268,6 +1314,29 @@ export function ParentCorner({
                         </div>
                       )}
                     </div>
+                    {fallbackBriefText && (
+                      <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-amber-900">
+                            Clipboard access was blocked — select and copy this brief manually:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFallbackBriefText(null)}
+                            className="text-xs font-semibold text-amber-800 underline cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                        <textarea
+                          readOnly
+                          rows={6}
+                          value={fallbackBriefText}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="w-full p-3 bg-white border border-amber-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-none focus:border-sky-500"
+                        />
+                      </div>
+                    )}
                   </section>
 
                   {travelPackNote && (
@@ -1275,6 +1344,8 @@ export function ParentCorner({
                       {travelPackNote}
                     </p>
                   )}
+
+                  <OfflinePackManager refreshKey={offlinePackRefreshKey} />
 
                   <section
                     aria-label="Three-tier progress summary"
